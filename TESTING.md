@@ -41,6 +41,7 @@ Run all automated tests with `pytest`. They also run automatically on GitHub aft
 | Animation | line is redrawn about 60 times a second and the head glides between weeks | smooth, not jumpy |
 | Animation | forecast point appears after the line, then everything restarts | loop works |
 | Animation | bars send every frame in order with a gliding transition, then loop | smooth bar race |
+| Animation | bar values are sent as flat lists and dates as strings plotly can read | bars are drawn, date axis shows dates |
 | Animation | no Play, Pause or slider in any chart | nothing to click |
 | Animation | missing plotly.js shows a message, not a crash | safe failure |
 | Real data | the real `history.csv` runs end to end (skipped if the file is absent) | works on project data |
@@ -53,7 +54,10 @@ To check that the tests can fail, five bugs were added on purpose and each was c
 a feature using the current week, a test model trained on test weeks, a back-test peeking at
 the answer, the safety stock removed, the week-gap check removed, a line that jumped a whole week
 at a time, an animation that never loops, bars that snapped instead of gliding, and a forecast
-point that never appeared. (One of these first slipped through; the test was tightened until it was caught.)
+point that never appeared. Two real bugs that reached the first deployed version (bars not drawn because their values were wrapped
+in an extra list, and dates sent as plain numbers) were added back afterwards and are now caught too:
+the plotly.js stand-in checks the shape of every value sent to it. (A jumping-line test also slipped
+through at first and was tightened until it was caught.)
 
 **Not covered by these runs, so please run them yourself:**
 - The real `xgboost` library. The build environment did not have it, so a scikit-learn gradient

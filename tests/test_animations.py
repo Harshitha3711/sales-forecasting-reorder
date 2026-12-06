@@ -68,10 +68,37 @@ window.__calls = [];
 window.__errors = [];
 window.addEventListener('error', function(e){ window.__errors.push(String(e.message)); });
 function rec(kind, a){ window.__calls.push({k: kind, t: performance.now(), a: JSON.parse(JSON.stringify(a))}); }
+function bad(msg){ window.__errors.push(msg); }
+var DATE = /^\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d$/;
+function flat(arr, what, dates){
+  if (!Array.isArray(arr)) { bad(what + ' must be a list'); return; }
+  arr.forEach(function(v){
+    if (Array.isArray(v) || (v !== null && typeof v === 'object')) bad(what + ' must be a flat list, got a nested one');
+    else if (dates && !DATE.test(v)) bad(what + ' has a date plotly cannot read: ' + v);
+    else if (!dates && typeof v !== 'number') bad(what + ' must hold numbers');
+  });
+}
 window.Plotly = {
-  newPlot: function(g, d, l, c){ rec('newPlot', {n: d.length, layout: l}); return Promise.resolve(); },
-  restyle: function(g, u, i){ rec('restyle', {u: u, i: i}); return Promise.resolve(); },
-  animate: function(g, f, o){ rec('animate', {f: f, o: o}); return Promise.resolve(); },
+  newPlot: function(g, d, l, c){
+    d.forEach(function(t, i){
+      if (t.type === 'scatter') { flat(t.x, 'trace ' + i + ' x', true); flat(t.y, 'trace ' + i + ' y', false); }
+    });
+    if (l.xaxis && l.xaxis.type === 'date') { l.xaxis.range.forEach(function(r){ if (!DATE.test(r)) bad('axis range not a date string: ' + r); }); }
+    rec('newPlot', {n: d.length, layout: l}); return Promise.resolve(); },
+  restyle: function(g, u, idx){
+    ['x', 'y'].forEach(function(k){
+      if (u[k] !== undefined) {
+        if (!Array.isArray(idx) || u[k].length !== idx.length) bad('restyle ' + k + ': one list per trace needed');
+        else u[k].forEach(function(a){ flat(a, 'restyle ' + k, k === 'x'); });
+      }
+    });
+    rec('restyle', {u: u, i: idx}); return Promise.resolve(); },
+  animate: function(g, f, o){
+    (f.data || []).forEach(function(t){
+      if (t.x !== undefined) flat(t.x, 'frame x', false);
+      if (t.y !== undefined) flat(t.y, 'frame y', false);
+    });
+    rec('animate', {f: f, o: o}); return Promise.resolve(); },
 };
 </script>"""
 
@@ -89,13 +116,14 @@ def browser():
 
 
 def run_page(browser, html, wait_ms):
-    html = re.sub(r'<script src="[^"]+"[^>]*></script>', MOCK, html, count=1)
+    html = re.sub(r'<script src="[^"]+"[^>]*></script>', lambda m: MOCK, html, count=1)
     page = browser.new_page()
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.set_content(html)
     page.wait_for_timeout(wait_ms)
     calls = page.evaluate("window.__calls")
+    errors += page.evaluate("window.__errors")
     label = page.evaluate("(document.getElementById('lbl')||{}).textContent || ''")
     page.close()
     assert not errors, errors
@@ -132,6 +160,15 @@ def test_line_without_forecast_loops(browser):
     assert not any(c["a"]["u"].get("visible") is not None for c in calls if c["k"] == "restyle")
 
 
+def test_line_dates_are_strings_plotly_reads_as_dates(browser):
+    html = an.line_race_html(IDX, SERIES, forecast=(IDX[-1] + pd.Timedelta(weeks=1), 150, 100, 220), duration_ms=500, pause_ms=200)
+    calls, _ = run_page(browser, html, 1500)
+    layout = calls[0]["a"]["layout"]
+    assert layout["xaxis"]["type"] == "date" and layout["xaxis"]["range"][0].startswith("2011-01")
+    first = [c for c in calls if c["k"] == "restyle" and "x" in c["a"]["u"]][-1]["a"]["u"]["x"][0][0]
+    assert first.startswith("2011-01-02")
+
+
 def test_line_values_follow_the_data(browser):
     html = an.line_race_html(IDX, {"A": [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110]}, duration_ms=500, pause_ms=5000)
     calls, _ = run_page(browser, html, 1500)
@@ -145,7 +182,7 @@ def test_bars_glide_through_every_frame_and_loop(browser):
     html = an.bar_race_html(["a", "b"], frames, step_ms=250, pause_ms=200)
     calls, label = run_page(browser, html, 2600)
     anim = [c for c in calls if c["k"] == "animate"]
-    sent = [c["a"]["f"]["data"][0]["x"][0] for c in anim]
+    sent = [c["a"]["f"]["data"][0]["x"] for c in anim]
     assert sent[:3] == [[1, 5], [3, 4], [6, 2]]
     assert len(anim) >= 4 and sent[3] == [1, 5], "loops back to the first frame"
     o = anim[0]["a"]["o"]

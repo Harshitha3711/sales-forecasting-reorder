@@ -47,20 +47,22 @@ var CONFIG = {displayModeBar: false, responsive: true};
 
 _LINE_JS = _BASE_LAYOUT + """
 var m = D.ys.length, n = D.x.length, fc = D.forecast;
+function iso(ms) { return new Date(ms).toISOString().replace("T", " ").slice(0, 19); }
+var XS = D.x.map(iso);
 var data = [];
 for (var i = 0; i < m; i++) {
-  data.push({type: "scatter", mode: "lines", x: D.x.slice(0, 1), y: D.ys[i].slice(0, 1), name: D.names[i],
+  data.push({type: "scatter", mode: "lines", x: XS.slice(0, 1), y: D.ys[i].slice(0, 1), name: D.names[i],
              line: {color: D.colors[i % D.colors.length], width: 3}, hovertemplate: "%{y:,.0f}<extra>" + D.names[i] + "</extra>"});
 }
 for (var i = 0; i < m; i++) {
-  data.push({type: "scatter", mode: "markers", x: [D.x[0]], y: [D.ys[i][0]], showlegend: false, hoverinfo: "skip",
+  data.push({type: "scatter", mode: "markers", x: [XS[0]], y: [D.ys[i][0]], showlegend: false, hoverinfo: "skip",
              marker: {color: D.colors[i % D.colors.length], size: 10}});
 }
 var LINK = 2 * m, MARK = 2 * m + 1;
 if (fc) {
-  data.push({type: "scatter", mode: "lines", x: [D.x[n - 1]], y: [D.ys[0][n - 1]], showlegend: false, hoverinfo: "skip",
+  data.push({type: "scatter", mode: "lines", x: [XS[n - 1]], y: [D.ys[0][n - 1]], showlegend: false, hoverinfo: "skip",
              line: {color: D.fcolor, dash: "dot", width: 3}});
-  data.push({type: "scatter", mode: "markers", x: [fc.x], y: [fc.mid], name: "Forecast with range", visible: false,
+  data.push({type: "scatter", mode: "markers", x: [iso(fc.x)], y: [fc.mid], name: "Forecast with range", visible: false,
              marker: {color: D.fcolor, size: 14},
              error_y: {type: "data", symmetric: false, array: [fc.hi - fc.mid], arrayminus: [fc.mid - fc.lo],
                        color: D.fcolor, thickness: 2, width: 7},
@@ -68,7 +70,7 @@ if (fc) {
 }
 var layout = baseLayout({
   height: D.height, hovermode: "x unified",
-  xaxis: {type: "date", range: [D.xmin, D.xmax], gridcolor: GRID, zeroline: false, automargin: true},
+  xaxis: {type: "date", range: [iso(D.xmin), iso(D.xmax)], gridcolor: GRID, zeroline: false, automargin: true},
   yaxis: {range: [0, D.ymax], gridcolor: GRID, zerolinecolor: GRID, tickformat: ",.0f", automargin: true},
   legend: {orientation: "h", x: 1, xanchor: "right", y: 1.04, yanchor: "bottom"}
 });
@@ -78,9 +80,9 @@ function drawTo(pos) {
   if (i >= n - 1) { i = n - 1; frac = 0; }
   var X = [], Y = [], HX = [], HY = [], idx = [];
   for (var s = 0; s < m; s++) {
-    var xs = D.x.slice(0, i + 1), ys = D.ys[s].slice(0, i + 1);
+    var xs = XS.slice(0, i + 1), ys = D.ys[s].slice(0, i + 1);
     if (frac > 0) {
-      xs.push(D.x[i] + frac * (D.x[i + 1] - D.x[i]));
+      xs.push(iso(D.x[i] + frac * (D.x[i + 1] - D.x[i])));
       ys.push(D.ys[s][i] + frac * (D.ys[s][i + 1] - D.ys[s][i]));
     }
     X.push(xs); Y.push(ys);
@@ -92,7 +94,7 @@ function drawTo(pos) {
 }
 function drawLink(q) {
   var x0 = D.x[n - 1], y0 = D.ys[0][n - 1];
-  Plotly.restyle(gd, {x: [[x0, x0 + q * (fc.x - x0)]], y: [[y0, y0 + q * (fc.mid - y0)]]}, [LINK]);
+  Plotly.restyle(gd, {x: [[iso(x0), iso(x0 + q * (fc.x - x0))]], y: [[y0, y0 + q * (fc.mid - y0)]]}, [LINK]);
 }
 function reset() {
   drawTo(0);
@@ -135,7 +137,7 @@ var i = 0;
 function step() {
   var f = D.frames[i];
   lbl.textContent = f.label;
-  var upd = hz ? {x: [f.v]} : {y: [f.v]};
+  var upd = hz ? {x: f.v} : {y: f.v};
   Plotly.animate(gd, {data: [upd], traces: [0]},
     {transition: {duration: D.step * 0.85, easing: "cubic-in-out"},
      frame: {duration: D.step, redraw: true}, mode: "immediate"});

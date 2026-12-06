@@ -22,7 +22,7 @@ forecast = pd.read_csv("forecast.csv", dtype={"code": str})
 money = pd.read_csv("money.csv")
 
 st.sidebar.title("📦 Smart Reorder")
-page = st.sidebar.radio("Menu", ["🏠 Overview", "📈 Forecast", "🚚 Reorder Plan", "💰 Model Results"])
+page = st.sidebar.radio("Menu", ["🏠 Overview", "📈 Forecast", "🚚 Reorder Plan", "📊 Sales Insights", "⚖️ Compare", "🎬 Simulator", "💰 Model Results"])
 st.sidebar.divider()
 st.sidebar.subheader("What-if settings")
 lead = st.sidebar.slider("Delivery time (weeks)", 1, 4, 1)
@@ -100,6 +100,54 @@ elif page == "🚚 Reorder Plan":
                  title="Stock vs demand vs order"))
     st.download_button("⬇️ Download plan", show.to_csv(index=False), "order_plan.csv")
 
+elif page == "📊 Sales Insights":
+    sales = history.rename(columns=dict(zip(d["code"], d["product"])))
+    total = sales.sum().sort_values(ascending=False)
+    a, b, c = st.columns(3)
+    a.metric("Total units sold", f"{total.sum():,.0f}")
+    b.metric("Best seller", total.index[0])
+    recent, before = sales.tail(4).sum().sum(), sales.iloc[-8:-4].sum().sum()
+    c.metric("Last 4 weeks", f"{recent:,.0f}", f"{(recent / before - 1) * 100:.1f}% vs previous 4")
+    month = sales.groupby(sales.index.strftime("%Y-%m")).sum()
+    chart(px.area(month, title="Monthly sales by product (end months may be partial)"), 420)
+    chart(px.imshow((month / month.max()).T, aspect="auto", color_continuous_scale="Teal",
+                    title="Busy months (1 = that product's best month)"))
+
+elif page == "⚖️ Compare":
+    picks = st.multiselect("Choose two products", d["product"], default=list(d["product"][:2]), max_selections=2)
+    if len(picks) == 2:
+        for col, name in zip(st.columns(2), picks):
+            r = d[d["product"] == name].iloc[0]
+            s = history[r["code"]]
+            with col:
+                st.subheader(name)
+                st.metric("Expected demand", f"{r['expected']:,.0f}")
+                st.metric("Average weekly sales", f"{s.mean():,.0f}")
+                st.metric("Ups and downs", f"{s.std() / s.mean() * 100:.0f}%")
+                st.write("Alert:", r["alert"])
+                chart(px.line(s, title="Weekly sales"), 300)
+
+elif page == "🎬 Simulator":
+    name = st.selectbox("Product", d["product"])
+    r = d[d["product"] == name].iloc[0]
+    low, mid, high = sorted([r["low"], r["expected"], r["high"]])
+    rng = np.random.default_rng(42)
+    target = mid * weeks + (high - mid) * np.sqrt(weeks)
+    stock, coming, rows = float(r["stock"]), {}, []
+    for w in range(1, 13):
+        stock += coming.pop(w, 0)
+        demand = rng.triangular(low, mid, high + 1)
+        sold = min(stock, demand)
+        stock -= sold
+        order = max(0, target - stock - sum(coming.values()))
+        coming[w + lead] = order
+        rows.append([w, round(stock), round(demand), round(demand - sold), round(order)])
+    sim = pd.DataFrame(rows, columns=["Week", "Stock left", "Demand", "Lost sales", "Ordered"])
+    st.caption("Simulated demand, not real future sales. Press ▶ to play.")
+    long = sim.melt(id_vars="Week", var_name="Item", value_name="Units")
+    chart(px.bar(long, x="Item", y="Units", color="Item", animation_frame="Week",
+                 range_y=[0, float(long["Units"].max()) * 1.1 + 1]), 480)
+    st.dataframe(sim, hide_index=True, use_container_width=True)
 else:
     base, ours = money["cost_average"].sum(), money["cost_our_choice"].sum()
     a, b, c = st.columns(3)

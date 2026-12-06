@@ -41,9 +41,12 @@ d["alert"] = np.select([d["stock"] < d["expected"] * lead, d["stock"] < d["high"
 d["money_at_risk"] = (d["expected"] * weeks - d["stock"]).clip(lower=0) * 2.0
 plan = d.sort_values(["money_at_risk", "order_qty"], ascending=False)
 
-def chart(fig, height=360):
+def chart(fig, height=360, top=70):
+    title = fig.layout.title.text
+    if title:
+        st.markdown(f"**{title}**")
     fig.update_layout(template="plotly_dark", height=height, paper_bgcolor="rgba(0,0,0,0)",
-                      margin=dict(l=10, r=10, t=90, b=10),
+                      title_text=None, margin=dict(l=10, r=10, t=top, b=10),
                       legend=dict(orientation="h", x=1, xanchor="right", y=1.02, yanchor="bottom", title_text=""))
     fig.update_xaxes(automargin=True, title_text="")
     st.plotly_chart(fig, use_container_width=True)

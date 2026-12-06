@@ -12,7 +12,7 @@ best-sellers are used. Stock levels, delivery time and costs are **assumed value
 | Page | Purpose |
 |---|---|
 | Overview | Summary cards, animated data-flow diagram, stock health |
-| Forecast | Animated sales history, then the forecast with a low-to-high range |
+| Forecast | Sales line draws itself, then the forecast with a low-to-high range |
 | Reorder Plan | Order quantity, stock-out alert, priority list, downloadable plan |
 | Sales Insights | Trends, monthly race, busy-month heatmap |
 | Compare | Two products side by side |
@@ -35,6 +35,7 @@ best-sellers are used. Stock levels, delivery time and costs are **assumed value
 
 - `app.py` the Streamlit dashboard
 - `forecasting.py` all the logic (cleaning, features, models, reorder rules, uploads, checks)
+- `animations.py` smooth, self-playing, looping charts (no buttons)
 - `history.csv`, `forecast.csv` the data the app starts from
 - `tests/` automated tests (see `TESTING.md`)
 - `.github/workflows/tests.yml` runs the tests on every push to GitHub

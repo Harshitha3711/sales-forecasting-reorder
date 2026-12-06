@@ -6,6 +6,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+import animations as anim
 import forecasting as fx
 
 st.set_page_config(page_title="Smart Reorder", page_icon="📦", layout="wide")
@@ -84,41 +85,19 @@ def chart(fig, height=360, top=70):
     st.plotly_chart(fig, use_container_width=True)
 
 
-PLAY = [dict(type="buttons", showactive=False, x=0.0, xanchor="left", y=1.2, yanchor="bottom", buttons=[
-    dict(label="▶ Play", method="animate",
-         args=[None, dict(frame=dict(duration=150, redraw=True), fromcurrent=True, transition=dict(duration=0))]),
-    dict(label="⏸ Pause", method="animate",
-         args=[[None], dict(frame=dict(duration=0, redraw=False), mode="immediate")])])]
-
-
 def animated_lines(df, title, height=420, end_point=None):
-    cols, n = list(df.columns), len(df)
-    fig = go.Figure()
-    for c in cols:
-        fig.add_scatter(x=df.index[:2], y=df[c].iloc[:2], mode="lines+markers", name=str(c))
-    if end_point:
-        fig.add_scatter(x=[], y=[], mode="markers", name="Forecast with range",
-                        marker=dict(size=14, color="#f59e0b"))
-    frames = []
-    for k in range(2, n + (3 if end_point else 1)):
-        upto = min(k, n)
-        data = [go.Scatter(x=df.index[:upto], y=df[c].iloc[:upto]) for c in cols]
-        if end_point:
-            if k > n:
-                x, mid, lo, hi = end_point
-                data.append(go.Scatter(x=[x], y=[mid], error_y=dict(
-                    type="data", symmetric=False, array=[hi - mid], arrayminus=[mid - lo])))
-            else:
-                data.append(go.Scatter(x=[], y=[]))
-        frames.append(go.Frame(data=data, name=str(k)))
-    fig.frames = frames
-    top = float(df.max().max())
-    if end_point:
-        top = max(top, float(end_point[3]))
-    fig.update_xaxes(range=[df.index[0], df.index[-1] + pd.Timedelta(weeks=2)])
-    fig.update_yaxes(range=[0, top * 1.1])
-    fig.update_layout(updatemenus=PLAY, title=title)
-    chart(fig, height, top=130)
+    """Lines that draw themselves and loop. end_point = (date, expected, low, high)."""
+    st.markdown(f"**{title}**")
+    html = anim.line_race_html(df.index, {str(c): df[c].tolist() for c in df.columns},
+                               height=height, forecast=end_point)
+    st.components.v1.html(html, height=height + 10)
+
+
+def bar_race(categories, frames, title, height=420, horizontal=True):
+    """Bars that glide from frame to frame and loop. frames = [(label, values), ...]."""
+    st.markdown(f"**{title}**")
+    st.components.v1.html(anim.bar_race_html(categories, frames, height=height, horizontal=horizontal),
+                          height=height + 10)
 
 
 st.header(page)
@@ -152,7 +131,7 @@ elif page == "📈 Forecast":
     e.metric("Method", r["method"])
     s = history[r["code"]]
     nxt = s.index[-1] + pd.Timedelta(weeks=1)
-    animated_lines(s.to_frame("Actual sales"), "Press Play: sales draw week by week, then the forecast appears",
+    animated_lines(s.to_frame("Actual sales"), "Sales draw week by week, then the forecast appears",
                    420, end_point=(nxt, r["expected"], r["low"], r["high"]))
     chart(go.Figure(go.Indicator(mode="gauge+number", value=float(r["stock"]),
           title={"text": "Stock compared with expected demand (white line)"},
@@ -179,12 +158,10 @@ elif page == "📊 Sales Insights":
     b.metric("Best seller", total.index[0])
     recent, before = sales.tail(4).sum().sum(), sales.iloc[-8:-4].sum().sum()
     c.metric("Last 4 weeks", f"{recent:,.0f}", f"{(recent / before - 1) * 100:.1f}% vs previous 4")
-    animated_lines(sales, "All products: press Play to watch sales build up", 420)
+    animated_lines(sales, "All products: sales building up week by week", 420)
     month = sales.groupby(sales.index.strftime("%Y-%m")).sum()
-    long = month.rename_axis("Month").reset_index().melt(id_vars="Month", var_name="Product", value_name="Units")
-    chart(px.bar(long, x="Product", y="Units", color="Product", animation_frame="Month",
-                 range_y=[0, float(long["Units"].max()) * 1.1],
-                 title="Monthly sales race (end months may be partial)"), 460)
+    bar_race(list(month.columns), [(m, month.loc[m].tolist()) for m in month.index],
+             "Monthly sales race (end months may be partial)", 460)
     chart(px.imshow((month / month.max()).T, aspect="auto", color_continuous_scale="Teal",
                     title="Busy months (1 = that product's best month)"))
 
@@ -201,21 +178,19 @@ elif page == "⚖️ Compare":
                 st.metric("Average weekly sales", f"{s.mean():,.0f}")
                 st.metric("Ups and downs", f"{s.std() / s.mean() * 100:.0f}%")
                 st.write("Alert:", r["alert"])
-        animated_lines(both, "Race: both products week by week (press Play)", 420)
+        animated_lines(both, "Both products week by week", 420)
         cum = both.cumsum()
-        race = cum.reset_index(drop=True).rename_axis("Week").reset_index().melt(
-            id_vars="Week", var_name="Product", value_name="Total units")
-        chart(px.bar(race, x="Product", y="Total units", color="Product", animation_frame="Week",
-                     range_y=[0, float(cum.max().max()) * 1.1], title="Total units sold so far"), 420)
+        bar_race(list(cum.columns), [(f"Week ending {day:%d %b %Y}", cum.loc[day].tolist()) for day in cum.index],
+                 "Total units sold so far", 340)
 
 elif page == "🎬 Simulator":
     name = st.selectbox("Product", d["product"])
     r = d[d["product"] == name].iloc[0]
     sim = fx.simulate_stock(r["low"], r["expected"], r["high"], r["stock"], lead=lead)
-    st.caption("Simulated demand, not real future sales. Press ▶ to play.")
-    long = sim.melt(id_vars="Week", var_name="Item", value_name="Units")
-    chart(px.bar(long, x="Item", y="Units", color="Item", animation_frame="Week",
-                 range_y=[0, float(long["Units"].max()) * 1.1 + 1]), 480)
+    st.caption("Simulated demand, not real future sales. It plays by itself and repeats.")
+    items = ["Stock left", "Demand", "Lost sales", "Ordered"]
+    bar_race(items, [(f"Week {int(r_['Week'])}", [r_[i] for i in items]) for _, r_ in sim.iterrows()],
+             "Weekly stock simulation", 420, horizontal=False)
     st.dataframe(sim, hide_index=True, use_container_width=True)
 
 elif page == "🔄 Update Data":
@@ -323,7 +298,7 @@ elif page == "🧪 Testing":
     code = [c for c, n_ in names.items() if n_ == name][0]
     w = wf[wf["code"] == code].set_index("week")[["actual", "avg4", "ml"]]
     w.columns = ["Actual", "4-week average", fx.MODEL_NAME]
-    animated_lines(w, "Back-test: actual vs predictions (press Play)", 420)
+    animated_lines(w, "Back-test: actual vs predictions", 420)
     st.caption("MAE = average error in units. WAPE = total error as % of total sales (lower is better).")
 
 else:

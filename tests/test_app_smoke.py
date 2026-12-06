@@ -67,11 +67,22 @@ class FakeStreamlit(types.ModuleType):
         super().__init__("streamlit")
         self.page, self.uploads, self.clicks = page, uploads, set(clicks)
         self.session_state = state if state is not None else State()
-        self.errors, self.infos = [], []
+        self.errors, self.infos, self.html = [], [], []
 
     @property
     def sidebar(self):
         return self
+
+    @property
+    def components(self):
+        outer = self
+
+        class V1:
+            @staticmethod
+            def html(body, height=None, **kw):
+                outer.html.append(body)
+
+        return types.SimpleNamespace(v1=V1)
 
     def __getattr__(self, name):
         if name.startswith("__"):
@@ -164,6 +175,41 @@ def test_every_page_runs(project, monkeypatch, page):
     assert not st.errors
     assert len(g["fc"]) == len(CODES)
     assert (g["d"]["order_qty"] >= 0).all()
+    for body in st.html:  # no animated chart may bring back Play or Pause buttons
+        assert "Play" not in body and "Pause" not in body and "updatemenus" not in body
+
+
+def chart_data(body):
+    import json
+    import re
+    return json.loads(re.search(r"/\*DATA\*/(.*?)/\*END\*/", body, re.S).group(1))
+
+
+def test_animated_charts_get_the_right_data(project, monkeypatch):
+    n_weeks = len(make_history())
+    st, _ = run_app(monkeypatch, "📈 Forecast")
+    d = chart_data(st.html[0])
+    assert len(d["x"]) == n_weeks and d["forecast"] is not None
+    assert d["forecast"]["lo"] <= d["forecast"]["mid"] <= d["forecast"]["hi"]
+
+    st, _ = run_app(monkeypatch, "📊 Sales Insights")
+    line, bars = chart_data(st.html[0]), chart_data(st.html[1])
+    assert len(line["ys"]) == len(CODES) and len(line["x"]) == n_weeks
+    assert len(bars["cats"]) == len(CODES) and len(bars["frames"]) >= 12
+
+    st, _ = run_app(monkeypatch, "⚖️ Compare")
+    line, bars = chart_data(st.html[0]), chart_data(st.html[1])
+    assert len(line["ys"]) == 2 and len(bars["cats"]) == 2 and len(bars["frames"]) == n_weeks
+    assert bars["frames"][-1]["v"][0] >= bars["frames"][0]["v"][0]   # running totals only grow
+
+    st, _ = run_app(monkeypatch, "🎬 Simulator")
+    sim = chart_data(st.html[0])
+    assert sim["cats"] == ["Stock left", "Demand", "Lost sales", "Ordered"] and len(sim["frames"]) == 12
+    assert sim["horizontal"] is False
+
+    st, _ = run_app(monkeypatch, "🧪 Testing")
+    back = chart_data(st.html[0])
+    assert len(back["ys"]) == 3 and len(back["x"]) == 8
 
 
 def test_replay_play_button_runs(project, monkeypatch):

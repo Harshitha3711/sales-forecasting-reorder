@@ -22,7 +22,8 @@ forecast = pd.read_csv("forecast.csv", dtype={"code": str})
 money = pd.read_csv("money.csv")
 
 st.sidebar.title("📦 Smart Reorder")
-page = st.sidebar.radio("Menu", ["🏠 Overview", "📈 Forecast", "🚚 Reorder Plan", "📊 Sales Insights", "⚖️ Compare", "🎬 Simulator", "💰 Model Results"])
+page = st.sidebar.radio("Menu", ["🏠 Overview", "📈 Forecast", "🚚 Reorder Plan", "📊 Sales Insights",
+                                 "⚖️ Compare", "🎬 Simulator", "💰 Model Results"])
 st.sidebar.divider()
 st.sidebar.subheader("What-if settings")
 lead = st.sidebar.slider("Delivery time (weeks)", 1, 4, 1)
@@ -41,16 +42,19 @@ d["alert"] = np.select([d["stock"] < d["expected"] * lead, d["stock"] < d["high"
 d["money_at_risk"] = (d["expected"] * weeks - d["stock"]).clip(lower=0) * 2.0
 plan = d.sort_values(["money_at_risk", "order_qty"], ascending=False)
 
+
 def chart(fig, height=360):
     fig.update_layout(template="plotly_dark", height=height, paper_bgcolor="rgba(0,0,0,0)",
                       margin=dict(l=10, r=10, t=50, b=10), legend=dict(orientation="h"))
     st.plotly_chart(fig, use_container_width=True)
+
 
 PLAY = [dict(type="buttons", showactive=False, x=0.0, y=1.18, buttons=[
     dict(label="▶ Play", method="animate",
          args=[None, dict(frame=dict(duration=150, redraw=True), fromcurrent=True, transition=dict(duration=0))]),
     dict(label="⏸ Pause", method="animate",
          args=[[None], dict(frame=dict(duration=0, redraw=False), mode="immediate")])])]
+
 
 def animated_lines(df, title, height=420, end_point=None):
     cols, n = list(df.columns), len(df)
@@ -80,6 +84,8 @@ def animated_lines(df, title, height=420, end_point=None):
     fig.update_yaxes(range=[0, top * 1.1])
     fig.update_layout(updatemenus=PLAY, title=title)
     chart(fig, height)
+
+
 st.header(page)
 
 if page == "🏠 Overview":
@@ -89,9 +95,11 @@ if page == "🏠 Overview":
     c.metric("Units to order", f"{d['order_qty'].sum():,.0f}")
     e.metric("Money at risk (£, assumed)", f"{d['money_at_risk'].sum():,.0f}")
     st.subheader("How data flows")
-    steps = ["🧾 Sales bills", "🧹 Cleaning", "📅 Weekly totals", "🤖 Average vs XGBoost", "📈 Forecast range", "🚚 Reorder advice"]
+    steps = ["🧾 Sales bills", "🧹 Cleaning", "📅 Weekly totals", "🤖 Average vs XGBoost",
+             "📈 Forecast range", "🚚 Reorder advice"]
     nodes = [f'<div class="node" style="animation-delay:{i*0.7}s">{s}</div>' for i, s in enumerate(steps)]
-    st.markdown('<div class="flow">' + '<div class="link"></div>'.join(nodes) + '</div>', unsafe_allow_html=True)
+    st.markdown('<div class="flow">' + '<div class="link"></div>'.join(nodes) + '</div>',
+                unsafe_allow_html=True)
     left, right = st.columns(2)
     with left:
         chart(px.pie(d, names="alert", hole=0.6, title="Stock health", color="alert",
@@ -115,7 +123,7 @@ elif page == "📈 Forecast":
           title={"text": "Stock compared with expected demand (white line)"},
           gauge={"axis": {"range": [0, float(max(r["high"], r["stock"], 1))]},
                  "threshold": {"value": float(r["expected"]), "line": {"color": "white", "width": 4}}})), 280)
-    
+
 elif page == "🚚 Reorder Plan":
     top = plan.iloc[0]
     if top["order_qty"] > 0:
@@ -144,7 +152,7 @@ elif page == "📊 Sales Insights":
                  title="Monthly sales race (end months may be partial)"), 460)
     chart(px.imshow((month / month.max()).T, aspect="auto", color_continuous_scale="Teal",
                     title="Busy months (1 = that product's best month)"))
-    
+
 elif page == "⚖️ Compare":
     picks = st.multiselect("Choose two products", d["product"], default=list(d["product"][:2]), max_selections=2)
     if len(picks) == 2:
@@ -186,6 +194,7 @@ elif page == "🎬 Simulator":
     chart(px.bar(long, x="Item", y="Units", color="Item", animation_frame="Week",
                  range_y=[0, float(long["Units"].max()) * 1.1 + 1]), 480)
     st.dataframe(sim, hide_index=True, use_container_width=True)
+
 else:
     base, ours = money["cost_average"].sum(), money["cost_our_choice"].sum()
     a, b, c = st.columns(3)

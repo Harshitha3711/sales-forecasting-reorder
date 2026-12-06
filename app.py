@@ -1,54 +1,112 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
+import plotly.graph_objects as go
+import plotly.express as px
+
+st.set_page_config(page_title="Smart Reorder", page_icon="📦", layout="wide")
+
+CSS = """<style>
+.block-container{padding-top:2.5rem;padding-bottom:1rem}
+[data-testid="stMetric"]{background:#131c2e;border:1px solid #24324d;border-radius:12px;padding:10px 14px}
+.flow{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:8px 0}
+.node{background:#131c2e;border:1px solid #22d3ee;border-radius:10px;padding:12px;text-align:center;flex:1;min-width:110px;animation:glow 5s infinite}
+.link{width:34px;height:4px;background:repeating-linear-gradient(90deg,#22d3ee 0 8px,transparent 8px 14px);animation:move .6s linear infinite}
+@keyframes move{to{background-position:14px 0}}
+@keyframes glow{0%,100%{box-shadow:none}10%{box-shadow:0 0 18px #22d3ee}25%{box-shadow:none}}
+</style>"""
+st.markdown(CSS, unsafe_allow_html=True)
 
 history = pd.read_csv("history.csv", index_col=0, parse_dates=True)
 forecast = pd.read_csv("forecast.csv", dtype={"code": str})
 money = pd.read_csv("money.csv")
 
-st.title("Demand Forecasting and Smart Reorder System")
-st.caption("Stock, delivery time and costs are assumed values.")
-
-product = st.sidebar.selectbox("Product", forecast["product"])
-r = forecast[forecast["product"] == product].iloc[0]
-stock = st.sidebar.number_input("Current stock", 0, 10000, 1000)
+st.sidebar.title("📦 Smart Reorder")
+page = st.sidebar.radio("Menu", ["🏠 Overview", "📈 Forecast", "🚚 Reorder Plan", "💰 Model Results"])
+st.sidebar.divider()
+st.sidebar.subheader("What-if settings")
 lead = st.sidebar.slider("Delivery time (weeks)", 1, 4, 1)
-change = st.sidebar.slider("What-if demand change (%)", -50, 100, 0)
+change = st.sidebar.slider("Demand change (%)", -50, 100, 0)
+with st.sidebar.expander("Current stock (assumed)"):
+    stocks = [st.number_input(p, 0, 100000, 1000, key=p) for p in forecast["product"]]
 
-expected = r["expected"] * (1 + change / 100)
-low = r["low"] * (1 + change / 100)
-high = r["high"] * (1 + change / 100)
+d = forecast.copy()
+d["stock"] = stocks
+for col in ["low", "expected", "high"]:
+    d[col] = (d[col] * (1 + change / 100)).round()
 weeks = lead + 1
-order = max(0, round(expected * weeks + (high - expected) * np.sqrt(weeks) - stock))
+d["order_qty"] = (d["expected"] * weeks + (d["high"] - d["expected"]) * np.sqrt(weeks) - d["stock"]).clip(lower=0).round()
+d["alert"] = np.select([d["stock"] < d["expected"] * lead, d["stock"] < d["high"] * lead],
+                       ["🔴 HIGH", "🟡 MEDIUM"], default="🟢 OK")
+d["money_at_risk"] = (d["expected"] * weeks - d["stock"]).clip(lower=0) * 2.0
+plan = d.sort_values(["money_at_risk", "order_qty"], ascending=False)
 
-t1, t2, t3, t4 = st.tabs(["Forecast", "Reorder", "Cost", "Priority"])
+def chart(fig, height=360):
+    fig.update_layout(template="plotly_dark", height=height, paper_bgcolor="rgba(0,0,0,0)",
+                      margin=dict(l=10, r=10, t=50, b=10), legend=dict(orientation="h"))
+    st.plotly_chart(fig, use_container_width=True)
 
-with t1:
-    st.write("Method chosen:", r["method"])
-    a, b, c = st.columns(3)
-    a.metric("Low", round(low))
-    b.metric("Expected", round(expected))
-    c.metric("High", round(high))
-    st.line_chart(history[r["code"]])
+st.header(page)
 
-with t2:
-    st.metric("Order quantity", order)
-    if stock < expected * lead:
-        st.error("HIGH: may run out before delivery")
-    elif stock < high * lead:
-        st.warning("MEDIUM: risk if demand is high")
+if page == "🏠 Overview":
+    a, b, c, e = st.columns(4)
+    a.metric("Products", len(d))
+    b.metric("High risk", int((d["alert"] == "🔴 HIGH").sum()))
+    c.metric("Units to order", f"{d['order_qty'].sum():,.0f}")
+    e.metric("Money at risk (£, assumed)", f"{d['money_at_risk'].sum():,.0f}")
+    st.subheader("How data flows")
+    steps = ["🧾 Sales bills", "🧹 Cleaning", "📅 Weekly totals", "🤖 Average vs XGBoost", "📈 Forecast range", "🚚 Reorder advice"]
+    nodes = [f'<div class="node" style="animation-delay:{i*0.7}s">{s}</div>' for i, s in enumerate(steps)]
+    st.markdown('<div class="flow">' + '<div class="link"></div>'.join(nodes) + '</div>', unsafe_allow_html=True)
+    left, right = st.columns(2)
+    with left:
+        chart(px.pie(d, names="alert", hole=0.6, title="Stock health", color="alert",
+                     color_discrete_map={"🔴 HIGH": "#ef4444", "🟡 MEDIUM": "#f59e0b", "🟢 OK": "#22c55e"}))
+    with right:
+        chart(px.bar(d, x="expected", y="product", orientation="h", title="Expected demand next week"))
+
+elif page == "📈 Forecast":
+    name = st.selectbox("Product", d["product"])
+    r = d[d["product"] == name].iloc[0]
+    a, b, c, e = st.columns(4)
+    a.metric("Low", f"{r['low']:,.0f}")
+    b.metric("Expected", f"{r['expected']:,.0f}")
+    c.metric("High", f"{r['high']:,.0f}")
+    e.metric("Method", r["method"])
+    s = history[r["code"]]
+    nxt = s.index[-1] + pd.Timedelta(weeks=1)
+    fig = go.Figure()
+    fig.add_scatter(x=s.index, y=s.values, name="Actual sales", fill="tozeroy", line=dict(color="#22d3ee"))
+    fig.add_scatter(x=[nxt], y=[r["expected"]], name="Forecast with range", mode="markers",
+                    marker=dict(size=14, color="#f59e0b"),
+                    error_y=dict(type="data", symmetric=False, array=[r["high"] - r["expected"]],
+                                 arrayminus=[r["expected"] - r["low"]]))
+    fig.update_layout(title="Weekly sales history")
+    chart(fig, 420)
+    chart(go.Figure(go.Indicator(mode="gauge+number", value=float(r["stock"]),
+          title={"text": "Stock compared with expected demand (white line)"},
+          gauge={"axis": {"range": [0, float(max(r["high"], r["stock"], 1))]},
+                 "threshold": {"value": float(r["expected"]), "line": {"color": "white", "width": 4}}})), 280)
+
+elif page == "🚚 Reorder Plan":
+    top = plan.iloc[0]
+    if top["order_qty"] > 0:
+        st.info(f"**Order first:** {top['product']}, {top['order_qty']:,.0f} units")
     else:
-        st.success("OK")
+        st.success("No orders needed now.")
+    show = plan[["product", "alert", "stock", "expected", "order_qty", "money_at_risk"]]
+    st.dataframe(show, hide_index=True, use_container_width=True)
+    chart(px.bar(plan, x="product", y=["stock", "expected", "order_qty"], barmode="group",
+                 title="Stock vs demand vs order"))
+    st.download_button("⬇️ Download plan", show.to_csv(index=False), "order_plan.csv")
 
-with t3:
-    st.write("Estimated cost over 8 test weeks (lower is better)")
-    st.dataframe(money)
-
-with t4:
-    st.write("Enter stock for each product")
-    table = forecast[["product", "expected"]].copy()
-    table["stock"] = 1000
-    table = st.data_editor(table, disabled=["product", "expected"])
-    short = (table["expected"] * 2 - table["stock"]).clip(lower=0)
-    table["money_at_risk"] = short * 2.0
-    st.dataframe(table.sort_values("money_at_risk", ascending=False))
+else:
+    base, ours = money["cost_average"].sum(), money["cost_our_choice"].sum()
+    a, b, c = st.columns(3)
+    a.metric("Average only cost", f"{base:,.0f}")
+    b.metric("Our selection cost", f"{ours:,.0f}")
+    c.metric("Saved", f"{base - ours:,.0f}")
+    chart(px.bar(money, x="product", y=["cost_average", "cost_our_choice"], barmode="group",
+                 title="Estimated cost over 8 test weeks"))
+    st.dataframe(d[["product", "method", "test_MAE"]], hide_index=True, use_container_width=True)
+    st.caption("Costs are assumed. A negative saving means our selection did worse.")

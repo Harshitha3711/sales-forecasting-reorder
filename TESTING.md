@@ -95,3 +95,34 @@ through at first and was tightened until it was caught.)
 
 The forecasts are only as good as one year of data from one retailer. Passing tests show that the
 code does what it says, not that the shop will earn more.
+
+
+## Update: fixes for the limitations in the synopsis
+
+| Limitation | What changed | How it is tested |
+|---|---|---|
+| Only 1 year of data | Optional same-week-last-year feature (`lag52`), used automatically with 100+ weeks. `colab_two_years.py` builds 2 years from Online Retail II. | Sharp-spike test (5 made-up shops): with feature MAE < 90% of without. On a smooth season it gave no gain (month already covers it), so no gain is claimed there. |
+| Forecast range too narrow | One shared range from relative errors of all products, outer quantiles, 12 validation weeks. Measured `range_hit_%` shown in the app. | Manual recount test; mutation (range forced narrow) makes 2 tests fail. Honest level: about 60% hit rate on made-up data, not the nominal 80%. |
+| Assumed costs | Profit-lost and unsold-unit cost are editable in the sidebar. | Cost tests for both settings. |
+| Updates lost on reload | Download updated history and load it back (Update Data page). | Round-trip and bad-file tests (unit + app). |
+| No live billing link | NOT fixed. CSV upload remains the way in. | - |
+
+Last run: 84 passed, 1 skipped (browser tests need Playwright).
+
+
+## Update 2: all 8 limitations addressed
+
+| # | Limitation | What was built | Tests |
+|---|---|---|---|
+| 1 | One year, one retailer | 2-year Online Retail II builder; any shop's data can be loaded (billing export, link, saved history) | Retail II merger, uploads |
+| 2 | No yearly pattern | `lag52` feature, automatic with 100+ weeks | sharp-spike test |
+| 3 | Sudden demand changes | Planned offer/event % per product, unusual-week finder, drift warning when recent errors rise. (A model still cannot know about events nobody told it.) | drift, spike, event tests |
+| 4 | No billing integration | Live CSV/Google Sheet link, column mapper for any billing export, refresh on demand. (A direct plug-in to one specific billing software is not built.) | link, fetch, mapping tests (network mocked) |
+| 5 | Assumed costs/delivery | Editable costs, plus per-product `lead_weeks`, `unit_profit`, `unsold_cost`, `stock` upload | settings tests |
+| 6 | Only 5 products | Works for any number (tested with 30); `N_PRODUCTS` setting in the Colab cell | 30-product test |
+| 7 | Rough range | Pooled range, measured `range_hit_%` shown | recount + mutation |
+| 8 | Needs retraining | Retrains automatically on every data update; drift page tells you when to refresh | drift tests |
+
+Mutation checks: disabling drift flagging, per-product lead, Google link conversion, or negative-number checks each makes tests fail.
+Last run: 107 passed, 1 skipped (browser tests need Playwright).
+Not tested: the Google Sheet link against a real sheet, and the app with real plotly/streamlit rendering.

@@ -19,8 +19,10 @@ except ImportError:  # keeps the code testable on machines without xgboost
 
 FEATURES = ["lag1", "lag2", "lag4", "avg4", "month"]
 TEST_WEEKS = 8
-VAL_WEEKS = 8
+VAL_WEEKS = 12
 MIN_WEEKS = 30
+YEARLY_MIN_WEEKS = 100  # about two years: enough to learn 'same week last year'
+YEARLY_VAL_WEEKS = 13   # more validation weeks, so the range is built from more errors
 LOST_PROFIT = 2.0  # assumed money lost per unit we could not sell
 EXTRA_COST = 0.5   # assumed cost of each unsold unit
 ALERT_HIGH = "🔴 HIGH"
@@ -92,7 +94,16 @@ def validate_history(history: pd.DataFrame, min_weeks: int = MIN_WEEKS) -> None:
 
 
 # ---------------------------------------------------------------- features and model
-def feature_frame(s: pd.Series) -> pd.DataFrame:
+def uses_yearly(history: pd.DataFrame) -> bool:
+    """With about two years of data the model also sees the same week of last year."""
+    return len(history) >= YEARLY_MIN_WEEKS
+
+
+def feature_names(yearly: bool = False) -> list:
+    return FEATURES + (["lag52"] if yearly else [])
+
+
+def feature_frame(s: pd.Series, yearly: bool = False) -> pd.DataFrame:
     """Features for one product. Every feature uses earlier weeks only."""
     f = pd.DataFrame({"y": s})
     f["lag1"] = s.shift(1)
@@ -100,57 +111,88 @@ def feature_frame(s: pd.Series) -> pd.DataFrame:
     f["lag4"] = s.shift(4)
     f["avg4"] = s.shift(1).rolling(4).mean()
     f["month"] = s.index.month
+    if yearly:
+        f["lag52"] = s.shift(52)
     return f.dropna()
 
 
-def feature_table(history: pd.DataFrame) -> pd.DataFrame:
+def feature_table(history: pd.DataFrame, yearly=None) -> pd.DataFrame:
+    yearly = uses_yearly(history) if yearly is None else yearly
     frames = []
     for code in history.columns:
-        f = feature_frame(history[code])
+        f = feature_frame(history[code], yearly)
         f["code"] = code
         frames.append(f)
     return pd.concat(frames)
 
 
-def _fit(rows: pd.DataFrame):
+def _fit(rows: pd.DataFrame, feats=FEATURES):
     model = _Model(n_estimators=100, max_depth=3, learning_rate=0.05, random_state=42)
-    return model.fit(rows[FEATURES], rows["y"])
+    return model.fit(rows[feats], rows["y"])
 
 
-def _next_row(s: pd.Series, week: pd.Timestamp) -> pd.DataFrame:
-    return pd.DataFrame([[s.iloc[-1], s.iloc[-2], s.iloc[-4], s.tail(4).mean(), week.month]], columns=FEATURES)
+def _next_row(s: pd.Series, week: pd.Timestamp, yearly: bool = False) -> pd.DataFrame:
+    row = [s.iloc[-1], s.iloc[-2], s.iloc[-4], s.tail(4).mean(), week.month]
+    if yearly:
+        row.append(s.iloc[-52])  # the same week, one year before the week being forecast
+    return pd.DataFrame([row], columns=feature_names(yearly))
 
 
-def forecast_next_week(history, test_weeks=TEST_WEEKS, val_weeks=VAL_WEEKS):
+def forecast_next_week(history, test_weeks=TEST_WEEKS, val_weeks=None, yearly=None):
     """Forecast the next week for every product.
 
     Returns (forecast table, validation frame, test frame).
     The method (average or ML model) is chosen on the validation weeks and reported on the
-    untouched test weeks.
+    untouched test weeks. The low-to-high range comes from the validation errors, and
+    `range_hit_%` says how often the real test-week sales fell inside such a range.
     """
     validate_history(history)
-    full = feature_table(history)
+    yearly = uses_yearly(history) if yearly is None else yearly
+    if val_weeks is None:
+        val_weeks = YEARLY_VAL_WEEKS if yearly else VAL_WEEKS
+    if yearly and len(history) < 52 + test_weeks + val_weeks + 8:
+        raise ValueError("Not enough weeks for the yearly feature (need about two years).")
+    feats = feature_names(yearly)
+    full = feature_table(history, yearly)
     val_start = history.index[-(test_weeks + val_weeks)]
     test_start = history.index[-test_weeks]
 
     va = full[(full.index >= val_start) & (full.index < test_start)].copy()
-    va["ml"] = _fit(full[full.index < val_start]).predict(va[FEATURES])
+    va["ml"] = _fit(full[full.index < val_start], feats).predict(va[feats])
     te = full[full.index >= test_start].copy()
-    te["ml"] = _fit(full[full.index < test_start]).predict(te[FEATURES])
-    final = _fit(full)
+    te["ml"] = _fit(full[full.index < test_start], feats).predict(te[feats])
+    final = _fit(full, feats)
     next_week = history.index[-1] + pd.Timedelta(weeks=1)
+
+    # 1) choose the method for every product on the validation weeks
+    best_of, val_avg, val_ml, rel = {}, {}, {}, []
+    for code in history.columns:
+        v = va[va["code"] == code]
+        val_avg[code] = (v["y"] - v["avg4"]).abs().mean()
+        val_ml[code] = (v["y"] - v["ml"]).abs().mean()
+        best_of[code] = "ml" if val_ml[code] < val_avg[code] else "avg4"
+        pv = v[best_of[code]].clip(lower=1)
+        rel.append(((v["y"] - v[best_of[code]]) / pv).to_numpy())
+    # 2) one shared range for all products, from the errors relative to the prediction.
+    #    Pooling gives many more errors than one product alone, and the outer quantiles
+    #    (lower / higher) make the range a little wider, because ranges built from few
+    #    errors are usually too narrow.
+    rel = np.concatenate(rel)
+    r_low = float(np.quantile(rel, 0.1, method="lower"))
+    r_high = float(np.quantile(rel, 0.9, method="higher"))
 
     rows = []
     for code in history.columns:
-        v, t, s = va[va["code"] == code], te[te["code"] == code], history[code]
-        val_avg = (v["y"] - v["avg4"]).abs().mean()
-        val_ml = (v["y"] - v["ml"]).abs().mean()
-        best = "ml" if val_ml < val_avg else "avg4"
-        expected = float(final.predict(_next_row(s, next_week))[0]) if best == "ml" else float(s.tail(4).mean())
+        t, s = te[te["code"] == code], history[code]
+        best = best_of[code]
+        expected = float(final.predict(_next_row(s, next_week, yearly))[0]) if best == "ml" else float(s.tail(4).mean())
         expected = max(0.0, expected)
-        err = v["y"] - v[best]
-        low = max(0.0, expected + err.quantile(0.1))
-        high = max(expected, expected + err.quantile(0.9))
+        base = max(expected, 1.0)
+        low = max(0.0, expected + base * r_low)
+        high = max(expected, expected + base * r_high)
+        pred = t[best]
+        p = pred.clip(lower=1)
+        in_range = (t["y"] >= (pred + p * r_low).clip(lower=0)) & (t["y"] <= np.maximum(pred, pred + p * r_high))
         rows.append({
             "code": code,
             "method": MODEL_NAME if best == "ml" else "Average",
@@ -158,21 +200,24 @@ def forecast_next_week(history, test_weeks=TEST_WEEKS, val_weeks=VAL_WEEKS):
             "expected": int(round(expected)),
             "high": int(round(high)),
             "test_MAE": int(round((t["y"] - t[best]).abs().mean())),
-            "val_MAE_average": round(float(val_avg), 1),
-            "val_MAE_model": round(float(val_ml), 1),
+            "range_hit_%": int(round(100 * in_range.mean())),
+            "val_MAE_average": round(float(val_avg[code]), 1),
+            "val_MAE_model": round(float(val_ml[code]), 1),
         })
     return pd.DataFrame(rows), va, te
 
 
-def walk_forward(history: pd.DataFrame, n_weeks: int = TEST_WEEKS) -> pd.DataFrame:
+def walk_forward(history: pd.DataFrame, n_weeks: int = TEST_WEEKS, yearly=None) -> pd.DataFrame:
     """Honest back-test: for each recent week, train only on earlier weeks and predict it."""
     validate_history(history)
-    ft = feature_table(history)
+    yearly = uses_yearly(history) if yearly is None else yearly
+    feats = feature_names(yearly)
+    ft = feature_table(history, yearly)
     out = []
     for week in history.index[-n_weeks:]:
-        model = _fit(ft[ft.index < week])
+        model = _fit(ft[ft.index < week], feats)
         row = ft[ft.index == week].copy()
-        row["ml"] = model.predict(row[FEATURES])
+        row["ml"] = model.predict(row[feats])
         row["week"] = week
         out.append(row[["week", "code", "y", "avg4", "ml"]].rename(columns={"y": "actual"}))
     return pd.concat(out, ignore_index=True)
@@ -197,30 +242,79 @@ def cost(actual, predicted, lost_profit=LOST_PROFIT, extra_cost=EXTRA_COST) -> f
     return float((short * lost_profit + extra * extra_cost).sum())
 
 
-def cost_table(te: pd.DataFrame, fc: pd.DataFrame) -> pd.DataFrame:
+def _per_product(value, code, default):
+    """A setting can be one number for everyone or a dict {code: number}."""
+    if isinstance(value, dict):
+        return value.get(code, default)
+    return value
+
+
+def cost_table(te: pd.DataFrame, fc: pd.DataFrame, lost_profit=LOST_PROFIT, extra_cost=EXTRA_COST) -> pd.DataFrame:
     rows = []
     for _, r in fc.iterrows():
         t = te[te["code"] == r["code"]]
         pick = "ml" if r["method"] != "Average" else "avg4"
-        rows.append({"code": r["code"], "cost_average": round(cost(t["y"], t["avg4"])),
-                     "cost_our_choice": round(cost(t["y"], t[pick]))})
+        lp = _per_product(lost_profit, r["code"], LOST_PROFIT)
+        ec = _per_product(extra_cost, r["code"], EXTRA_COST)
+        rows.append({"code": r["code"], "cost_average": round(cost(t["y"], t["avg4"], lp, ec)),
+                     "cost_our_choice": round(cost(t["y"], t[pick], lp, ec))})
     return pd.DataFrame(rows)
 
 
-def reorder_table(fc, stock, lead=1, change_pct=0):
-    """Order quantity, stock-out alert and money at risk. `stock` maps code -> units."""
+def reorder_table(fc, stock, lead=1, change_pct=0, lost_profit=LOST_PROFIT, events=None):
+    """Order quantity, stock-out alert and money at risk.
+
+    `stock` maps code -> units. `lead` (delivery weeks) and `lost_profit` can be one number or a
+    {code: number} dict, so every product can use its real delivery time and profit.
+    `events` is an optional {code: percent} for planned offers or events (+30 = 30% more demand).
+    """
     d = fc.copy()
     d["stock"] = d["code"].map(stock).fillna(0)
-    factor = 1 + change_pct / 100
+    d["lead"] = d["code"].map(lambda c: _per_product(lead, c, 1)).astype(int)
+    d["change_%"] = change_pct + d["code"].map(lambda c: (events or {}).get(c, 0))
+    factor = 1 + d["change_%"] / 100
     for col in ["low", "expected", "high"]:
         d[col] = (d[col] * factor).round()
-    weeks = lead + 1
+    weeks = d["lead"] + 1
     safety = (d["high"] - d["expected"]) * np.sqrt(weeks)
     d["order_qty"] = (d["expected"] * weeks + safety - d["stock"]).clip(lower=0).round()
-    d["alert"] = np.select([d["stock"] < d["expected"] * lead, d["stock"] < d["high"] * lead],
+    d["alert"] = np.select([d["stock"] < d["expected"] * d["lead"], d["stock"] < d["high"] * d["lead"]],
                            [ALERT_HIGH, ALERT_MEDIUM], default=ALERT_OK)
-    d["money_at_risk"] = (d["expected"] * weeks - d["stock"]).clip(lower=0) * LOST_PROFIT
+    lp = d["code"].map(lambda c: _per_product(lost_profit, c, LOST_PROFIT))
+    d["money_at_risk"] = (d["expected"] * weeks - d["stock"]).clip(lower=0) * lp
     return d
+
+
+def drift_report(fc: pd.DataFrame, te: pd.DataFrame, ratio: float = 1.5, recent: int = 4) -> pd.DataFrame:
+    """Is the model getting worse? Compares the error of the last `recent` weeks with the earlier test weeks.
+
+    A product is flagged when its recent error is `ratio` times larger. That usually means buying
+    habits changed (a new trend, an offer, an event) and the data should be refreshed and checked.
+    """
+    rows = []
+    for _, r in fc.iterrows():
+        t = te[te["code"] == r["code"]].sort_index()
+        pick = "ml" if r["method"] != "Average" else "avg4"
+        err = (t["y"] - t[pick]).abs()
+        old, new = err.iloc[:-recent].mean(), err.iloc[-recent:].mean()
+        flag = bool(new > ratio * max(old, 1.0))
+        rows.append({"code": r["code"], "earlier_MAE": round(float(old), 1), "recent_MAE": round(float(new), 1),
+                     "status": "⚠️ Check: errors rising" if flag else "✅ Stable"})
+    return pd.DataFrame(rows)
+
+
+def spike_weeks(history: pd.DataFrame, z: float = 3.0) -> pd.DataFrame:
+    """Weeks where a product sold far more (or less) than usual: possible offers, events or data mistakes."""
+    out = []
+    for code in history.columns:
+        s = history[code]
+        sd = s.std()
+        if not sd or np.isnan(sd):
+            continue
+        score = (s - s.median()) / sd
+        for week, zz in score[score.abs() >= z].items():
+            out.append({"code": code, "week": week, "units": float(s[week]), "z_score": round(float(zz), 1)})
+    return pd.DataFrame(out, columns=["code", "week", "units", "z_score"])
 
 
 def simulate_stock(low, mid, high, stock, lead=1, n_weeks=12, seed=42) -> pd.DataFrame:
@@ -297,6 +391,41 @@ def merge_history(history: pd.DataFrame, new_weekly: pd.DataFrame):
     return out, f"Added {added} new week(s), replaced {replaced} existing week(s)."
 
 
+def parse_history_upload(df, known_codes) -> pd.DataFrame:
+    """Load a history file that was saved earlier from the app (week-ending date, then one column per product)."""
+    known = [str(c) for c in known_codes]
+    if df.shape[1] < 2:
+        raise ValueError("The file needs a date column and one column per product.")
+    dates = pd.to_datetime(df.iloc[:, 0], errors="coerce")
+    if dates.isna().any():
+        raise ValueError("The first column must hold week-ending dates (YYYY-MM-DD).")
+    x = df.iloc[:, 1:].copy()
+    x.columns = [str(c).strip() for c in x.columns]
+    missing = [c for c in known if c not in x.columns]
+    if missing:
+        raise ValueError(f"Missing product columns: {missing}.")
+    x = x[known].apply(pd.to_numeric, errors="coerce")
+    x.index = pd.DatetimeIndex(dates)
+    validate_history(x)
+    return x
+
+
+def prepare_retail_ii(sheets: list) -> pd.DataFrame:
+    """UCI Online Retail II has one sheet per year and the sheets overlap in December 2010.
+
+    Renames the columns to match Online Retail and keeps each overlapping bill only once.
+    """
+    out = None
+    for sheet in sheets:
+        sheet = sheet.rename(columns={"Invoice": "InvoiceNo", "Price": "UnitPrice", "Customer ID": "CustomerID"})
+        if out is None:
+            out = sheet
+        else:
+            newer = sheet[pd.to_datetime(sheet["InvoiceDate"]) > pd.to_datetime(out["InvoiceDate"]).max()]
+            out = pd.concat([out, newer], ignore_index=True)
+    return out
+
+
 def parse_stock_upload(df, known_codes):
     x = _lower_columns(df)
     missing = {"code", "stock"} - set(x.columns)
@@ -317,6 +446,92 @@ def parse_stock_upload(df, known_codes):
     if x.empty:
         raise ValueError("No known product codes in the file.")
     return {c: int(round(v)) for c, v in zip(x["code"], x["stock"])}, msgs
+
+
+def parse_product_settings(df, known_codes):
+    """Optional per-product real numbers: code, stock, lead_weeks, unit_profit, unsold_cost (all but code optional).
+
+    Returns ({code: {...numbers given...}}, messages).
+    """
+    x = _lower_columns(df)
+    if "code" not in x.columns:
+        raise ValueError("Missing column: code.")
+    cols = [c for c in ["stock", "lead_weeks", "unit_profit", "unsold_cost"] if c in x.columns]
+    if not cols:
+        raise ValueError("Add at least one of: stock, lead_weeks, unit_profit, unsold_cost.")
+    x["code"] = x["code"].astype(str).str.strip()
+    for c in cols:
+        x[c] = pd.to_numeric(x[c], errors="coerce")
+        if x[c].isna().any():
+            raise ValueError(f"Some {c} values are not numbers.")
+        if (x[c] < 0).any():
+            raise ValueError(f"{c} cannot be negative.")
+    if "lead_weeks" in cols and ((x["lead_weeks"] < 1) | (x["lead_weeks"] > 12)).any():
+        raise ValueError("lead_weeks must be between 1 and 12.")
+    known = [str(c) for c in known_codes]
+    msgs = []
+    unknown = sorted(set(x["code"]) - set(known))
+    if unknown:
+        msgs.append(f"Ignored unknown product codes: {unknown}.")
+    x = x[x["code"].isin(known)]
+    if x.empty:
+        raise ValueError("No known product codes in the file.")
+    out = {}
+    for _, row in x.iterrows():
+        out[row["code"]] = {c: (int(round(row[c])) if c in ("stock", "lead_weeks") else float(row[c])) for c in cols}
+    return out, msgs
+
+
+def map_billing_columns(df, date_col, code_col, qty_col):
+    """Rename the columns of any billing/POS export to date, code, quantity (what the app expects)."""
+    for label, col in (("date", date_col), ("code", code_col), ("quantity", qty_col)):
+        if col not in df.columns:
+            raise ValueError(f"Column '{col}' (for {label}) is not in the file. Columns found: {list(df.columns)}.")
+    if len({date_col, code_col, qty_col}) < 3:
+        raise ValueError("Pick three different columns for date, product code and quantity.")
+    return df[[date_col, code_col, qty_col]].rename(columns={date_col: "date", code_col: "code", qty_col: "quantity"})
+
+
+def guess_billing_columns(df):
+    """Best guess of (date, code, quantity) column names in a billing export, or None where unsure."""
+    def find(words):
+        for col in df.columns:
+            if any(w in str(col).lower() for w in words):
+                return col
+        return None
+    return find(["date", "time", "day"]), find(["code", "sku", "item", "product", "stock", "id"]), find(["qty", "quantity", "units", "count", "sold"])
+
+
+def to_csv_link(url: str) -> str:
+    """Turn a Google Sheets share link into its CSV download link; other links are returned unchanged."""
+    import re
+    url = url.strip()
+    m = re.match(r"https://docs\.google\.com/spreadsheets/d/([\w-]+)", url)
+    if m:
+        gid = re.search(r"[#&?]gid=(\d+)", url)
+        link = f"https://docs.google.com/spreadsheets/d/{m.group(1)}/export?format=csv"
+        return link + (f"&gid={gid.group(1)}" if gid else "")
+    return url
+
+
+def fetch_csv(url: str, opener=None, max_bytes: int = 20_000_000) -> pd.DataFrame:
+    """Download a CSV from a link (for example a Google Sheet that the shop updates from its billing)."""
+    import io
+    import urllib.request
+    link = to_csv_link(url)
+    if not link.lower().startswith("https://"):
+        raise ValueError("The link must start with https://")
+    try:
+        with (opener or urllib.request.urlopen)(link, timeout=20) as resp:
+            raw = resp.read(max_bytes + 1)
+    except Exception as err:  # network problems, private sheet, bad link
+        raise ValueError(f"Could not download the link ({err}). Is the sheet shared as 'anyone with the link can view'?")
+    if len(raw) > max_bytes:
+        raise ValueError("The file is too large (over 20 MB).")
+    try:
+        return pd.read_csv(io.BytesIO(raw))
+    except Exception:
+        raise ValueError("The link did not return a CSV table.")
 
 
 def sample_sales_upload(history: pd.DataFrame, weeks: int = 2, seed: int = 7) -> pd.DataFrame:
@@ -365,6 +580,8 @@ def self_checks(history: pd.DataFrame, fc: pd.DataFrame) -> list[dict]:
         ((fc["low"] <= fc["expected"]) & (fc["expected"] <= fc["high"])).all())
     add("Forecasts are never negative", (fc[["low", "expected", "high"]] >= 0).all().all())
     add("Every product has a forecast", set(fc["code"]) == set(history.columns))
+    if "range_hit_%" in fc:
+        add("Range hit rate is a percentage", fc["range_hit_%"].between(0, 100).all())
     stock = {c: 1000 for c in history.columns}
     r = reorder_table(fc, stock, lead=1)
     add("Order quantity is never negative", (r["order_qty"] >= 0).all())

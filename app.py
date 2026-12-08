@@ -61,13 +61,27 @@ st.sidebar.subheader("What-if settings")
 lead = st.sidebar.slider("Delivery time (weeks)", 1, 4, 1)
 change = st.sidebar.slider("Demand change (%)", -50, 100, 0)
 
+with st.sidebar.expander("Money assumptions (edit these)"):
+    lost_profit = st.number_input("Profit lost per unit we could not sell (£)", 0.0, 1000.0, fx.LOST_PROFIT, step=0.1, key="lost_profit")
+    extra_cost = st.number_input("Cost of each unsold unit left over (£)", 0.0, 1000.0, fx.EXTRA_COST, step=0.1, key="extra_cost")
+st.sidebar.caption("Model: " + ("uses same-week-last-year too (2+ years of data)" if fx.uses_yearly(history)
+                                else "no yearly feature (needs about 2 years of data)"))
+
 st.session_state.setdefault("stock_base", {c: 1000 for c in codes})
 st.session_state.setdefault("stock_ver", 0)
 with st.sidebar.expander("Current stock (assumed or uploaded)"):
     stocks = {c: st.number_input(names[c], 0, 1000000, int(st.session_state["stock_base"].get(c, 1000)),
                                  key=f"stock_{c}_{st.session_state['stock_ver']}") for c in codes}
 
-d = fx.reorder_table(fc, stocks, lead=lead, change_pct=change)
+st.session_state.setdefault("settings", {})
+cfg = st.session_state["settings"]   # real per-product numbers uploaded by the user
+lead_map = {c: int(cfg[c]["lead_weeks"]) if "lead_weeks" in cfg.get(c, {}) else lead for c in codes}
+profit_map = {c: cfg[c]["unit_profit"] if "unit_profit" in cfg.get(c, {}) else lost_profit for c in codes}
+unsold_map = {c: cfg[c]["unsold_cost"] if "unsold_cost" in cfg.get(c, {}) else extra_cost for c in codes}
+with st.sidebar.expander("Planned offers or events (% change)"):
+    st.caption("Models only know the past. If you plan an offer, enter the expected change for that product.")
+    events = {c: st.number_input(names[c], -90, 500, 0, key=f"event_{c}") for c in codes}
+d = fx.reorder_table(fc, stocks, lead=lead_map, change_pct=change, lost_profit=profit_map, events=events)
 d["product"] = d["code"].map(names)
 weeks = lead + 1
 plan = d.sort_values(["money_at_risk", "order_qty"], ascending=False)
@@ -144,7 +158,7 @@ elif page == "🚚 Reorder Plan":
         st.info(f"**Order first:** {top['product']}, {top['order_qty']:,.0f} units")
     else:
         st.success("No orders needed now.")
-    show = plan[["product", "alert", "stock", "expected", "order_qty", "money_at_risk"]]
+    show = plan[["product", "alert", "stock", "lead", "expected", "order_qty", "money_at_risk"]]
     st.dataframe(show, hide_index=True, use_container_width=True)
     chart(px.bar(plan, x="product", y=["stock", "expected", "order_qty"], barmode="group",
                  title="Stock vs demand vs order"))
@@ -186,7 +200,7 @@ elif page == "⚖️ Compare":
 elif page == "🎬 Simulator":
     name = st.selectbox("Product", d["product"])
     r = d[d["product"] == name].iloc[0]
-    sim = fx.simulate_stock(r["low"], r["expected"], r["high"], r["stock"], lead=lead)
+    sim = fx.simulate_stock(r["low"], r["expected"], r["high"], r["stock"], lead=int(r["lead"]))
     st.caption("Simulated demand, not real future sales. It plays by itself and repeats.")
     items = ["Stock left", "Demand", "Lost sales", "Ordered"]
     bar_race(items, [(f"Week {int(r_['Week'])}", [r_[i] for i in items]) for _, r_ in sim.iterrows()],
@@ -228,6 +242,70 @@ elif page == "🔄 Update Data":
                 st.rerun()
             except ValueError as err:
                 st.error(f"Could not use this file: {err}")
+    st.subheader("3. Your real numbers (optional)")
+    st.write("Replace the assumptions with real ones. A CSV with **code** and any of **stock, lead_weeks, "
+             "unit_profit, unsold_cost**.")
+    example = pd.DataFrame({"code": codes, "stock": 500, "lead_weeks": 2, "unit_profit": 2.0, "unsold_cost": 0.5})
+    st.download_button("⬇️ Example file", example.to_csv(index=False), "product_settings.csv")
+    set_file = st.file_uploader("Upload product settings CSV", type="csv", key="settings_file")
+    if set_file is not None and st.button("Apply settings", key="apply_settings"):
+        try:
+            new, msgs = fx.parse_product_settings(pd.read_csv(set_file), codes)
+            for c, vals in new.items():
+                if "stock" in vals:
+                    st.session_state["stock_base"] = {**st.session_state["stock_base"], c: vals["stock"]}
+                st.session_state["settings"] = {**st.session_state["settings"],
+                                                c: {**st.session_state["settings"].get(c, {}),
+                                                    **{k: v for k, v in vals.items() if k != "stock"}}}
+            st.session_state["stock_ver"] += 1
+            st.session_state["updates"] += [f"Real settings loaded for {len(new)} product(s)."] + msgs
+            st.rerun()
+        except ValueError as err:
+            st.error(f"Could not use this file: {err}")
+
+    st.subheader("4. Live link to your billing data")
+    st.write("Paste a link to a CSV, or to a Google Sheet shared as *anyone with the link can view*. "
+             "Many billing tools can export or sync to a sheet; press the button whenever you want fresh data.")
+    link = st.text_input("CSV or Google Sheet link", key="live_link")
+    if link and st.button("Load from link", key="load_link"):
+        try:
+            raw = fx.fetch_csv(link)
+            st.session_state["linked_raw"] = raw
+        except ValueError as err:
+            st.error(f"Could not use this link: {err}")
+    raw = st.session_state.get("linked_raw")
+    if raw is not None:
+        g_date, g_code, g_qty = fx.guess_billing_columns(raw)
+        cols_ = list(raw.columns)
+        pick = lambda g: cols_.index(g) if g in cols_ else 0
+        c_date = st.selectbox("Date column", cols_, index=pick(g_date), key="map_date")
+        c_code = st.selectbox("Product code column", cols_, index=pick(g_code), key="map_code")
+        c_qty = st.selectbox("Quantity column", cols_, index=pick(g_qty), key="map_qty")
+        if st.button("Add this data", key="apply_link"):
+            try:
+                mapped = fx.map_billing_columns(raw, c_date, c_code, c_qty)
+                weekly, msgs = fx.parse_sales_upload(mapped, codes, drop_last_week=drop_last)
+                merged, note = fx.merge_history(history, weekly)
+                fx.validate_history(merged)
+                st.session_state["history"] = merged
+                st.session_state["updates"] += msgs + [note]
+                st.session_state["linked_raw"] = None
+                st.rerun()
+            except ValueError as err:
+                st.error(f"Could not use this data: {err}")
+
+    st.subheader("5. Save and reload your data")
+    st.write("Updates only last for this session. Download your updated history now and load it next time.")
+    st.download_button("⬇️ Download updated history", history.to_csv(), "history_updated.csv")
+    hist_file = st.file_uploader("Load a saved history CSV", type="csv", key="history_file")
+    if hist_file is not None and st.button("Apply saved history", key="apply_history"):
+        try:
+            loaded = fx.parse_history_upload(pd.read_csv(hist_file), codes)
+            st.session_state["history"] = loaded
+            st.session_state["updates"] += [f"Loaded saved history: {len(loaded)} weeks, ending {loaded.index[-1]:%d %b %Y}."]
+            st.rerun()
+        except ValueError as err:
+            st.error(f"Could not use this file: {err}")
     if st.session_state["updates"]:
         st.subheader("What happened")
         for line in st.session_state["updates"][-8:]:
@@ -287,7 +365,19 @@ elif page == "🧪 Testing":
     st.subheader("2. Data quality")
     st.dataframe(fx.data_quality(history).rename(columns={"code": "product code"}), hide_index=True,
                  use_container_width=True)
-    st.subheader("3. Walk-forward back-test")
+    st.subheader("3. Is the model drifting? (buying habits changing)")
+    drift = fx.drift_report(fc, te)
+    drift["product"] = drift["code"].map(names)
+    st.dataframe(drift[["product", "earlier_MAE", "recent_MAE", "status"]], hide_index=True, use_container_width=True)
+    if drift["status"].str.contains("Check").any():
+        st.warning("Errors are rising for some products. Add your newest sales on the Update Data page "
+                   "(the model retrains automatically) and look for offers or events.")
+    spikes = fx.spike_weeks(history)
+    if len(spikes):
+        spikes["product"] = spikes["code"].map(names)
+        st.write("Unusual weeks (possible offers, events or data mistakes):")
+        st.dataframe(spikes[["product", "week", "units", "z_score"]], hide_index=True, use_container_width=True)
+    st.subheader("4. Walk-forward back-test")
     st.caption("For each of the last 8 weeks, the model is trained only on earlier weeks and predicts that week.")
     wf = run_walk_forward(history)
     summary = fx.walk_forward_summary(wf)
@@ -302,7 +392,7 @@ elif page == "🧪 Testing":
     st.caption("MAE = average error in units. WAPE = total error as % of total sales (lower is better).")
 
 else:
-    ct = fx.cost_table(te, fc)
+    ct = fx.cost_table(te, fc, lost_profit=profit_map, extra_cost=unsold_map)
     ct["product"] = ct["code"].map(names)
     base_c, ours = ct["cost_average"].sum(), ct["cost_our_choice"].sum()
     a, b, c = st.columns(3)
@@ -311,6 +401,9 @@ else:
     c.metric("Saved", f"{base_c - ours:,.0f}")
     chart(px.bar(ct, x="product", y=["cost_average", "cost_our_choice"], barmode="group",
                  title="Estimated cost over 8 test weeks"))
-    st.dataframe(fc[["product", "method", "test_MAE", "val_MAE_average", "val_MAE_model"]],
+    st.dataframe(fc[["product", "method", "test_MAE", "range_hit_%", "val_MAE_average", "val_MAE_model"]],
                  hide_index=True, use_container_width=True)
-    st.caption("Costs are assumed. A negative saving means our selection did worse.")
+    st.caption(f"range_hit_% = how often real sales fell inside the low-to-high range on the 8 test weeks "
+               f"(average {fc['range_hit_%'].mean():.0f}%). The range is built to cover about 80%, so a lower number "
+               f"means it is still a little narrow; treat it as a guide, not a guarantee.")
+    st.caption("Costs use the money assumptions in the sidebar (change them to your real numbers). A negative saving means our selection did worse.")

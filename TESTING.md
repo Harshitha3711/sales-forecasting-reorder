@@ -126,3 +126,12 @@ Last run: 84 passed, 1 skipped (browser tests need Playwright).
 Mutation checks: disabling drift flagging, per-product lead, Google link conversion, or negative-number checks each makes tests fail.
 Last run: 107 passed, 1 skipped (browser tests need Playwright).
 Not tested: the Google Sheet link against a real sheet, and the app with real plotly/streamlit rendering.
+
+
+## Update 3: stronger #3, #4, #7
+
+- **#7 Range:** rolling validation (model re-trained every 4 weeks, like real use) and a 5th-to-95th percentile range. On 8 made-up shops it caught about 80% of test weeks (test accepts 70-95%). Narrowing the range makes the test fail. Real data may differ: the app always shows the measured `range_hit_%`.
+- **#3 Sudden changes:** besides offers/events, unusual weeks and drift warnings, the next forecast now moves 40% of the way toward the last 2 weeks' miss (`recent_adjust` column). On made-up data with a sudden jump this cut error about 6%, and about 10% on normal data. It is not in the built-in back-test, so it is only evidenced by that experiment and the unit tests.
+- **#4 Data sources:** CSV upload, live link, "refresh from the same link", and database files (SQLite). Reloading the same data twice changes nothing. Still no plug-in for one named billing software, and the link/database paths are tested with made-up data only.
+
+Last run: 113 passed, 1 skipped (browser tests need Playwright).

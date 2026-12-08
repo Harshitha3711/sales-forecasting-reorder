@@ -273,6 +273,28 @@ elif page == "🔄 Update Data":
             st.session_state["linked_raw"] = raw
         except ValueError as err:
             st.error(f"Could not use this link: {err}")
+    last = st.session_state.get("last_link")
+    if last and st.button("🔄 Refresh from the same link", key="refresh_link"):
+        try:
+            mapped = fx.map_billing_columns(fx.fetch_csv(last[0]), last[1], last[2], last[3])
+            weekly, msgs = fx.parse_sales_upload(mapped, codes, drop_last_week=drop_last)
+            merged, note = fx.merge_history(history, weekly)
+            fx.validate_history(merged)
+            st.session_state["history"] = merged
+            st.session_state["updates"] += msgs + [note]
+            st.rerun()
+        except ValueError as err:
+            st.error(f"Could not refresh: {err}")
+    st.write("Or upload a database file (SQLite, ending .db or .sqlite) that your billing tool keeps:")
+    db_file = st.file_uploader("Database file", type=["db", "sqlite", "sqlite3"], key="db_file")
+    if db_file is not None:
+        try:
+            db_bytes = db_file.getvalue() if hasattr(db_file, "getvalue") else db_file.read()
+            table = st.selectbox("Table with the bills", fx.list_sqlite_tables(db_bytes), key="db_table")
+            if st.button("Read this table", key="read_db"):
+                st.session_state["linked_raw"] = fx.read_sqlite_table(db_bytes, table)
+        except ValueError as err:
+            st.error(f"Could not use this database: {err}")
     raw = st.session_state.get("linked_raw")
     if raw is not None:
         g_date, g_code, g_qty = fx.guess_billing_columns(raw)
@@ -290,6 +312,7 @@ elif page == "🔄 Update Data":
                 st.session_state["history"] = merged
                 st.session_state["updates"] += msgs + [note]
                 st.session_state["linked_raw"] = None
+                st.session_state["last_link"] = (link, c_date, c_code, c_qty) if link else None
                 st.rerun()
             except ValueError as err:
                 st.error(f"Could not use this data: {err}")

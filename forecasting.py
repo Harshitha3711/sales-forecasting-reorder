@@ -23,6 +23,11 @@ VAL_WEEKS = 12
 MIN_WEEKS = 30
 YEARLY_MIN_WEEKS = 100  # about two years: enough to learn 'same week last year'
 YEARLY_VAL_WEEKS = 13   # more validation weeks, so the range is built from more errors
+RANGE_LOW_Q = 0.05   # the range runs from the 5th to the 95th percentile of past errors;
+RANGE_HIGH_Q = 0.95  # on made-up data this gave about 80% of weeks inside the range
+VAL_BLOCK = 4        # the model is re-trained every 4 validation weeks, like in real use
+RECENT_K = 0.4       # share of the last 2 weeks' average miss added to the next forecast (tested on made-up shifts)
+RECENT_WEEKS = 2
 LOST_PROFIT = 2.0  # assumed money lost per unit we could not sell
 EXTRA_COST = 0.5   # assumed cost of each unsold unit
 ALERT_HIGH = "🔴 HIGH"
@@ -138,7 +143,7 @@ def _next_row(s: pd.Series, week: pd.Timestamp, yearly: bool = False) -> pd.Data
     return pd.DataFrame([row], columns=feature_names(yearly))
 
 
-def forecast_next_week(history, test_weeks=TEST_WEEKS, val_weeks=None, yearly=None):
+def forecast_next_week(history, test_weeks=TEST_WEEKS, val_weeks=None, yearly=None, recent_k=RECENT_K):
     """Forecast the next week for every product.
 
     Returns (forecast table, validation frame, test frame).
@@ -158,7 +163,14 @@ def forecast_next_week(history, test_weeks=TEST_WEEKS, val_weeks=None, yearly=No
     test_start = history.index[-test_weeks]
 
     va = full[(full.index >= val_start) & (full.index < test_start)].copy()
-    va["ml"] = _fit(full[full.index < val_start], feats).predict(va[feats])
+    # rolling validation: predict each block of weeks with a model trained only on earlier weeks
+    va["ml"] = np.nan
+    weeks_v = va.index.unique().sort_values()
+    for i in range(0, len(weeks_v), VAL_BLOCK):
+        block = weeks_v[i:i + VAL_BLOCK]
+        model = _fit(full[full.index < block[0]], feats)
+        mask = va.index.isin(block)
+        va.loc[mask, "ml"] = model.predict(va.loc[mask, feats])
     te = full[full.index >= test_start].copy()
     te["ml"] = _fit(full[full.index < test_start], feats).predict(te[feats])
     final = _fit(full, feats)
@@ -178,15 +190,19 @@ def forecast_next_week(history, test_weeks=TEST_WEEKS, val_weeks=None, yearly=No
     #    (lower / higher) make the range a little wider, because ranges built from few
     #    errors are usually too narrow.
     rel = np.concatenate(rel)
-    r_low = float(np.quantile(rel, 0.1, method="lower"))
-    r_high = float(np.quantile(rel, 0.9, method="higher"))
+    r_low = float(np.quantile(rel, RANGE_LOW_Q, method="lower"))
+    r_high = float(np.quantile(rel, RANGE_HIGH_Q, method="higher"))
 
     rows = []
     for code in history.columns:
         t, s = te[te["code"] == code], history[code]
         best = best_of[code]
         expected = float(final.predict(_next_row(s, next_week, yearly))[0]) if best == "ml" else float(s.tail(4).mean())
-        expected = max(0.0, expected)
+        # catch-up for sudden changes: if the last weeks were under- or over-predicted, move the forecast part of the way
+        recent = t.sort_index()
+        miss = float((recent["y"] - recent[best]).iloc[-RECENT_WEEKS:].mean())
+        adjust = recent_k * miss
+        expected = max(0.0, expected + adjust)
         base = max(expected, 1.0)
         low = max(0.0, expected + base * r_low)
         high = max(expected, expected + base * r_high)
@@ -201,6 +217,7 @@ def forecast_next_week(history, test_weeks=TEST_WEEKS, val_weeks=None, yearly=No
             "high": int(round(high)),
             "test_MAE": int(round((t["y"] - t[best]).abs().mean())),
             "range_hit_%": int(round(100 * in_range.mean())),
+            "recent_adjust": int(round(adjust)),
             "val_MAE_average": round(float(val_avg[code]), 1),
             "val_MAE_model": round(float(val_ml[code]), 1),
         })
@@ -532,6 +549,39 @@ def fetch_csv(url: str, opener=None, max_bytes: int = 20_000_000) -> pd.DataFram
         return pd.read_csv(io.BytesIO(raw))
     except Exception:
         raise ValueError("The link did not return a CSV table.")
+
+
+def _sqlite_connect(data: bytes):
+    import os, sqlite3, tempfile
+    fd, path = tempfile.mkstemp(suffix=".db")
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+    if not data.startswith(b"SQLite format 3"):
+        os.remove(path)
+        raise ValueError("This is not a SQLite database file.")
+    return sqlite3.connect(f"file:{path}?mode=ro", uri=True), path
+
+
+def list_sqlite_tables(data: bytes) -> list:
+    """Tables inside a SQLite database file (many small billing and POS tools store their bills this way)."""
+    import os
+    con, path = _sqlite_connect(data)
+    try:
+        return [r[0] for r in con.execute("select name from sqlite_master where type='table' order by name")]
+    finally:
+        con.close(); os.remove(path)
+
+
+def read_sqlite_table(data: bytes, table: str) -> pd.DataFrame:
+    """Read one table of a SQLite database file into a DataFrame (read-only)."""
+    import os
+    if table not in list_sqlite_tables(data):
+        raise ValueError(f"Table '{table}' was not found in the database.")
+    con, path = _sqlite_connect(data)
+    try:
+        return pd.read_sql_query('select * from "' + table.replace('"', '') + '"', con)
+    finally:
+        con.close(); os.remove(path)
 
 
 def sample_sales_upload(history: pd.DataFrame, weeks: int = 2, seed: int = 7) -> pd.DataFrame:

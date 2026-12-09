@@ -120,6 +120,9 @@ class FakeStreamlit(types.ModuleType):
         data = self.uploads.get(key)
         return io.BytesIO(data) if data is not None else None
 
+    def text_input(self, label, value="", key=None, **kw):
+        return self.uploads.get(key, value)
+
     def rerun(self):
         raise Rerun()
 
@@ -161,6 +164,7 @@ def run_app(monkeypatch, page, uploads=None, clicks=(), state=None):
         setattr(plotly, name, mod)
     monkeypatch.setitem(sys.modules, "plotly", plotly)
     monkeypatch.setitem(sys.modules, "streamlit", st)
+    monkeypatch.delitem(sys.modules, "ui", raising=False)  # ui.py must bind to this fake Streamlit
     for attempt in range(4):
         try:
             return st, runpy.run_path(APP, run_name="__main__")
@@ -185,30 +189,34 @@ def chart_data(body):
     return json.loads(re.search(r"/\*DATA\*/(.*?)/\*END\*/", body, re.S).group(1))
 
 
+def charts(st):
+    return [b for b in st.html if "/*DATA*/" in b]
+
+
 def test_animated_charts_get_the_right_data(project, monkeypatch):
     n_weeks = len(make_history())
     st, _ = run_app(monkeypatch, "📈 Forecast")
-    d = chart_data(st.html[0])
+    d = chart_data(charts(st)[0])
     assert len(d["x"]) == n_weeks and d["forecast"] is not None
     assert d["forecast"]["lo"] <= d["forecast"]["mid"] <= d["forecast"]["hi"]
 
     st, _ = run_app(monkeypatch, "📊 Sales Insights")
-    line, bars = chart_data(st.html[0]), chart_data(st.html[1])
+    line, bars = chart_data(charts(st)[0]), chart_data(charts(st)[1])
     assert len(line["ys"]) == len(CODES) and len(line["x"]) == n_weeks
     assert len(bars["cats"]) == len(CODES) and len(bars["frames"]) >= 12
 
     st, _ = run_app(monkeypatch, "⚖️ Compare")
-    line, bars = chart_data(st.html[0]), chart_data(st.html[1])
+    line, bars = chart_data(charts(st)[0]), chart_data(charts(st)[1])
     assert len(line["ys"]) == 2 and len(bars["cats"]) == 2 and len(bars["frames"]) == n_weeks
     assert bars["frames"][-1]["v"][0] >= bars["frames"][0]["v"][0]   # running totals only grow
 
     st, _ = run_app(monkeypatch, "🎬 Simulator")
-    sim = chart_data(st.html[0])
+    sim = chart_data(charts(st)[0])
     assert sim["cats"] == ["Stock left", "Demand", "Lost sales", "Ordered"] and len(sim["frames"]) == 12
     assert sim["horizontal"] is False
 
     st, _ = run_app(monkeypatch, "🧪 Testing")
-    back = chart_data(st.html[0])
+    back = chart_data(charts(st)[0])
     assert len(back["ys"]) == 3 and len(back["x"]) == 8
 
 
@@ -254,3 +262,82 @@ def test_stock_upload_changes_the_reorder_plan(project, monkeypatch):
     assert st.session_state["stock_base"][CODES[0]] == 5
     st2, g = run_app(monkeypatch, "🚚 Reorder Plan", state=st.session_state)
     assert g["d"].set_index("code").loc[CODES[0], "stock"] == 5
+
+
+def test_saved_history_can_be_downloaded_and_loaded_back(project, monkeypatch):
+    import forecasting as fx
+    base = pd.read_csv(project / "history.csv", index_col=0, parse_dates=True)
+    saved = fx.merge_history(base, fx.parse_sales_upload(fx.sample_sales_upload(base, weeks=2), CODES)[0])[0]
+    st, g = run_app(monkeypatch, "🔄 Update Data", uploads={"history_file": saved.to_csv().encode()},
+                    clicks={"apply_history"})
+    assert not st.errors
+    assert len(g["history"]) == len(base) + 2
+    assert any("Loaded saved history" in m for m in st.session_state["updates"])
+
+
+def test_bad_saved_history_is_refused(project, monkeypatch):
+    st, g = run_app(monkeypatch, "🔄 Update Data", uploads={"history_file": b"date,x\n2020-01-05,1\n"},
+                    clicks={"apply_history"})
+    assert st.errors and len(g["history"]) == len(make_history())
+
+
+def test_product_settings_change_the_reorder_plan(project, monkeypatch):
+    csv = f"code,stock,lead_weeks,unit_profit\n{CODES[0]},5,3,9.0\n".encode()
+    st, _ = run_app(monkeypatch, "🔄 Update Data", uploads={"settings_file": csv}, clicks={"apply_settings"})
+    assert st.session_state["settings"][CODES[0]] == {"lead_weeks": 3, "unit_profit": 9.0}
+    st2, g = run_app(monkeypatch, "🚚 Reorder Plan", state=st.session_state)
+    row = g["d"].set_index("code").loc[CODES[0]]
+    assert row["lead"] == 3 and row["stock"] == 5
+
+
+def test_bad_settings_file_is_refused(project, monkeypatch):
+    st, _ = run_app(monkeypatch, "🔄 Update Data", uploads={"settings_file": b"code,lead_weeks\n85099B,99\n"},
+                    clicks={"apply_settings"})
+    assert any("between 1 and 12" in e for e in st.errors)
+
+
+def test_live_link_loads_and_adds_data(project, monkeypatch):
+    import forecasting as fx
+    base = pd.read_csv(project / "history.csv", index_col=0, parse_dates=True)
+    sample = fx.sample_sales_upload(base, weeks=2).rename(columns={"date": "Bill date", "code": "SKU", "quantity": "Qty"})
+    monkeypatch.setattr(fx, "fetch_csv", lambda url: sample)
+    # no link typed: pressing the button loads nothing
+    st, _ = run_app(monkeypatch, "🔄 Update Data", clicks={"load_link"})
+    assert st.session_state.get("linked_raw") is None
+    # link typed and loaded, then the data is added
+    st, _ = run_app(monkeypatch, "🔄 Update Data", uploads={"live_link": "https://example.com/s.csv"}, clicks={"load_link"})
+    assert st.session_state["linked_raw"] is not None
+    st2, g2 = run_app(monkeypatch, "🔄 Update Data", state=st.session_state, clicks={"apply_link"})
+    assert not st2.errors
+    assert len(g2["history"]) == len(base) + 2
+
+
+def test_bad_link_shows_an_error(project, monkeypatch):
+    import forecasting as fx
+    def boom(url): raise ValueError("denied")
+    monkeypatch.setattr(fx, "fetch_csv", boom)
+    st, _ = run_app(monkeypatch, "🔄 Update Data", uploads={"live_link": "https://example.com/s.csv"}, clicks={"load_link"})
+    assert any("denied" in e for e in st.errors)
+
+
+def test_refresh_from_the_same_link(project, monkeypatch):
+    import forecasting as fx
+    base = pd.read_csv(project / "history.csv", index_col=0, parse_dates=True)
+    sample = fx.sample_sales_upload(base, weeks=2).rename(columns={"date": "Bill date", "code": "SKU", "quantity": "Qty"})
+    monkeypatch.setattr(fx, "fetch_csv", lambda url: sample)
+    state = {"last_link": ("https://example.com/s.csv", "Bill date", "SKU", "Qty")}
+    from test_app_smoke import State
+    st, g = run_app(monkeypatch, "🔄 Update Data", state=State(state), clicks={"refresh_link"})
+    assert not st.errors and len(g["history"]) == len(base) + 2
+
+
+def test_database_file_can_be_read(project, monkeypatch, tmp_path):
+    import sqlite3
+    con = sqlite3.connect(tmp_path / "s.db")
+    con.execute("create table bills (d text, c text, q int)")
+    con.execute("insert into bills values ('2011-01-03','85099B',5)")
+    con.commit(); con.close()
+    st, _ = run_app(monkeypatch, "🔄 Update Data", uploads={"db_file": (tmp_path / "s.db").read_bytes()},
+                    clicks={"read_db"})
+    assert not st.errors
+    assert list(st.session_state["linked_raw"].columns) == ["d", "c", "q"]

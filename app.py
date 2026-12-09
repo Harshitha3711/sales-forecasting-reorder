@@ -8,19 +8,11 @@ import streamlit as st
 
 import animations as anim
 import forecasting as fx
+import ui
 
 st.set_page_config(page_title="Smart Reorder", page_icon="📦", layout="wide")
 
-CSS = """<style>
-.block-container{padding-top:2.5rem;padding-bottom:1rem}
-[data-testid="stMetric"]{background:#131c2e;border:1px solid #24324d;border-radius:12px;padding:10px 14px}
-.flow{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:8px 0}
-.node{background:#131c2e;border:1px solid #22d3ee;border-radius:10px;padding:12px;text-align:center;flex:1;min-width:110px;animation:glow 5s infinite}
-.link{width:34px;height:4px;background:repeating-linear-gradient(90deg,#22d3ee 0 8px,transparent 8px 14px);animation:move .6s linear infinite}
-@keyframes move{to{background-position:14px 0}}
-@keyframes glow{0%,100%{box-shadow:none}10%{box-shadow:0 0 18px #22d3ee}25%{box-shadow:none}}
-</style>"""
-st.markdown(CSS, unsafe_allow_html=True)
+ui.theme()
 
 
 # ------------------------------------------------------------------ data and state
@@ -92,7 +84,8 @@ def chart(fig, height=360, top=70):
     title = fig.layout.title.text
     if title:
         st.markdown(f"**{title}**")
-    fig.update_layout(template="plotly_dark", height=height, paper_bgcolor="rgba(0,0,0,0)",
+    fig.update_layout(template="plotly_dark", height=height, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                      colorway=["#22d3ee", "#a78bfa", "#f472b6", "#fbbf24", "#34d399"],
                       title_text=None, margin=dict(l=10, r=10, t=top, b=10),
                       legend=dict(orientation="h", x=1, xanchor="right", y=1.02, yanchor="bottom", title_text=""))
     fig.update_xaxes(automargin=True, title_text="")
@@ -114,10 +107,11 @@ def bar_race(categories, frames, title, height=420, horizontal=True):
                           height=height + 10)
 
 
-st.header(page)
+ui.page_title(page)
 
 # ------------------------------------------------------------------ pages
 if page == "🏠 Overview":
+    ui.hero(len(d), int((d["alert"] == fx.ALERT_HIGH).sum()), d["order_qty"].sum())
     a, b, c, e = st.columns(4)
     a.metric("Products", len(d))
     b.metric("High risk", int((d["alert"] == fx.ALERT_HIGH).sum()))
@@ -422,11 +416,14 @@ else:
     a.metric("Average only cost", f"{base_c:,.0f}")
     b.metric("Our selection cost", f"{ours:,.0f}")
     c.metric("Saved", f"{base_c - ours:,.0f}")
-    chart(px.bar(ct, x="product", y=["cost_average", "cost_our_choice"], barmode="group",
-                 title="Estimated cost over 8 test weeks"))
+    chart(px.bar(ct, x=["cost_average", "cost_our_choice"], y="product", orientation="h", barmode="group",
+                 title="Estimated cost over 8 test weeks"), height=420)
     st.dataframe(fc[["product", "method", "test_MAE", "range_hit_%", "val_MAE_average", "val_MAE_model"]],
                  hide_index=True, use_container_width=True)
+    avg_hit = fc["range_hit_%"].mean()
+    verdict = ("close to the 80% aim." if 70 <= avg_hit <= 90 else
+               "above the 80% aim, so the range is a little wide (safe, but it may suggest ordering slightly more)." if avg_hit > 90
+               else "below the 80% aim, so the range is still a little narrow.")
     st.caption(f"range_hit_% = how often real sales fell inside the low-to-high range on the 8 test weeks "
-               f"(average {fc['range_hit_%'].mean():.0f}%). The range is built to cover about 80%, so a lower number "
-               f"means it is still a little narrow; treat it as a guide, not a guarantee.")
+               f"(average {avg_hit:.0f}%, {verdict}) Only 8 weeks per product are checked, so treat it as a guide.")
     st.caption("Costs use the money assumptions in the sidebar (change them to your real numbers). A negative saving means our selection did worse.")

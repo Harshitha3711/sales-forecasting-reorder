@@ -50,7 +50,8 @@ h1,h2,h3{letter-spacing:-.01em}
 
 /* charts, tables, buttons, alerts */
 [data-testid="stPlotlyChart"],[data-testid="stDataFrame"],iframe{border-radius:16px}
-[data-testid="stPlotlyChart"]{background:rgba(15,23,42,.45);border:1px solid rgba(148,163,184,.14);padding:6px;transition:box-shadow .3s,transform .3s}
+iframe{background:rgba(10,16,30,.85)}
+[data-testid="stPlotlyChart"]{background:rgba(10,16,30,.85);border:1px solid rgba(148,163,184,.14);padding:6px;transition:box-shadow .3s,transform .3s}
 [data-testid="stPlotlyChart"]:hover{box-shadow:0 12px 38px rgba(167,139,250,.22);transform:translateY(-3px)}
 .stButton>button,.stDownloadButton>button{border-radius:12px;border:1px solid rgba(34,211,238,.5);background:linear-gradient(135deg,rgba(34,211,238,.18),rgba(167,139,250,.18));
   transition:transform .2s,box-shadow .2s}
@@ -101,8 +102,8 @@ for(var i=0;i<N;i++) pts.push({x:Math.random()*2000,y:Math.random()*1200,vx:(Mat
 function tick(){ if(doc.hidden){requestAnimationFrame(tick);return;}
  ctx.clearRect(0,0,W,H);
  for(var i=0;i<N;i++){var p=pts[i]; p.x+=p.vx; p.y+=p.vy; if(p.x<0)p.x=W; if(p.x>W)p.x=0; if(p.y<0)p.y=H; if(p.y>H)p.y=0;
-  ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,6.283);ctx.fillStyle='rgba(125,211,252,.75)';ctx.fill();
-  for(var j=i+1;j<N;j++){var q=pts[j],dx=p.x-q.x,dy=p.y-q.y,d=dx*dx+dy*dy; if(d<14000){ctx.strokeStyle='rgba(125,211,252,'+(0.22*(1-d/14000))+')';ctx.lineWidth=.7;ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);ctx.stroke();}}}
+  ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,6.283);ctx.fillStyle='rgba(125,211,252,.35)';ctx.fill();
+  for(var j=i+1;j<N;j++){var q=pts[j],dx=p.x-q.x,dy=p.y-q.y,d=dx*dx+dy*dy; if(d<14000){ctx.strokeStyle='rgba(125,211,252,'+(0.10*(1-d/14000))+')';ctx.lineWidth=.7;ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);ctx.stroke();}}}
  requestAnimationFrame(tick);} tick();
 /* count-up for metric numbers (changes only the text, never React's node) */
 var re=/^([^0-9\-]*)(-?[0-9][0-9,]*\.?[0-9]*)(.*)$/;

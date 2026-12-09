@@ -8,9 +8,9 @@ import json
 import streamlit as st
 
 CSS = """<style>
-html,body{background:#070b16!important}
-.stApp{background:transparent!important;position:relative;z-index:1}
-[data-testid="stHeader"]{background:transparent!important}
+html{background:#070b16!important}
+body{background:transparent!important}
+.stApp,[data-testid="stAppViewContainer"],[data-testid="stMain"],section.main,[data-testid="stHeader"],[data-testid="stBottom"]{background:transparent!important}
 .block-container{padding-top:2rem;padding-bottom:3rem;max-width:1250px}
 h1,h2,h3{letter-spacing:-.01em}
 
@@ -77,7 +77,7 @@ _BG_JS = r"""
 var P=window.parent, doc=P.document; if(P.__fxInstalled) return; P.__fxInstalled=true;
 if(P.matchMedia && P.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 var wrap=doc.createElement('div'); wrap.id='fx-bg';
-wrap.style.cssText='position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden';
+wrap.style.cssText='position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden';
 function orb(c,size,x,y,speed){var o=doc.createElement('div');o.className='fx-l';o.dataset.s=speed;
  o.style.cssText='position:absolute;left:'+x+';top:'+y+';width:'+size+'px;height:'+size+'px;border-radius:50%;filter:blur(90px);opacity:.55;background:'+c;
  wrap.appendChild(o);return o;}

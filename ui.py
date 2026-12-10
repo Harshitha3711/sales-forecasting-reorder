@@ -39,7 +39,7 @@ h1,h2,h3{letter-spacing:-.01em}
 [data-testid="stElementContainer"]:nth-child(3){animation-delay:.14s}[data-testid="stElementContainer"]:nth-child(4){animation-delay:.2s}
 [data-testid="stElementContainer"]:nth-child(5){animation-delay:.26s}[data-testid="stElementContainer"]:nth-child(6){animation-delay:.32s}
 [data-testid="stElementContainer"]:nth-child(n+7){animation-delay:.38s}
-@keyframes rise{from{opacity:0;transform:translateY(34px) scale(.98);filter:blur(6px)}to{opacity:1;transform:none;filter:none}}
+@keyframes rise{from{opacity:0;transform:perspective(900px) rotateX(14deg) translateY(34px) scale(.97);filter:blur(6px)}to{opacity:1;transform:none;filter:none}}
 
 /* page title */
 .ptitle{font-size:2.3rem;font-weight:800;margin:.2rem 0 1rem;background:linear-gradient(90deg,#22d3ee,#a78bfa,#f472b6,#22d3ee);
@@ -60,6 +60,9 @@ iframe{background:rgba(10,16,30,.85)}
 [data-testid="stExpander"]{border-radius:14px;border:1px solid rgba(148,163,184,.16);background:rgba(15,23,42,.4)}
 ::-webkit-scrollbar{width:9px}::-webkit-scrollbar-thumb{background:linear-gradient(#22d3ee,#a78bfa);border-radius:9px}
 
+/* 3D tilt cards (the tilt itself is set by script) */
+.fx-tilt{transition:transform .15s ease-out,box-shadow .25s!important;will-change:transform}
+[data-testid="stMetric"],[data-testid="stPlotlyChart"],.node{transform-origin:center}
 /* process flow on Overview */
 .flow{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:10px 0}
 .node{background:rgba(19,28,46,.8);border:1px solid #22d3ee;border-radius:14px;padding:14px 10px;text-align:center;flex:1;min-width:110px;
@@ -105,6 +108,18 @@ function tick(){ if(doc.hidden){requestAnimationFrame(tick);return;}
   ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,6.283);ctx.fillStyle='rgba(125,211,252,.35)';ctx.fill();
   for(var j=i+1;j<N;j++){var q=pts[j],dx=p.x-q.x,dy=p.y-q.y,d=dx*dx+dy*dy; if(d<14000){ctx.strokeStyle='rgba(125,211,252,'+(0.10*(1-d/14000))+')';ctx.lineWidth=.7;ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);ctx.stroke();}}}
  requestAnimationFrame(tick);} tick();
+/* 3D tilt: cards turn toward the mouse */
+var SEL='[data-testid="stMetric"],[data-testid="stPlotlyChart"],.node,[data-testid="stExpander"]', cur=null;
+function untilt(el){ if(!el) return; el.style.transform=''; el.style.boxShadow=''; el.classList.remove('fx-tilt'); }
+doc.addEventListener('mousemove',function(e){
+ var el=e.target&&e.target.closest?e.target.closest(SEL):null;
+ if(cur&&cur!==el){untilt(cur);cur=null;}
+ if(!el) return; cur=el; el.classList.add('fx-tilt');
+ var r=el.getBoundingClientRect(), x=(e.clientX-r.left)/r.width-.5, y=(e.clientY-r.top)/r.height-.5, max=el.offsetHeight>260?3:9;
+ el.style.transform='perspective(900px) rotateX('+(-y*max)+'deg) rotateY('+(x*max*1.4)+'deg) translateZ(14px) scale(1.015)';
+ el.style.boxShadow=(-x*28)+'px '+(-y*28+16)+'px 40px rgba(34,211,238,.22)';
+},true);
+doc.addEventListener('mouseleave',function(){untilt(cur);cur=null;});
 /* count-up for metric numbers (changes only the text, never React's node) */
 var re=/^([^0-9\-]*)(-?[0-9][0-9,]*\.?[0-9]*)(.*)$/;
 function count(el){var n=el.firstChild; if(!n||n.nodeType!==3) return; var t=n.nodeValue; if(el.__fxDone===t||el.__fxBusy) return;
@@ -141,6 +156,13 @@ h1{margin:0;font-size:44px;line-height:1.05;font-weight:900;background:linear-gr
 p{margin:10px 0 0;font-size:17px;color:#cbd5e1;min-height:24px}
 .cur{display:inline-block;width:2px;height:1em;background:#22d3ee;margin-left:3px;vertical-align:-2px;animation:b 1s steps(2) infinite}
 @keyframes b{50%{opacity:0}}
+.cube{position:relative;width:70px;height:70px;transform-style:preserve-3d;animation:cr 14s linear infinite}
+.cube i{position:absolute;inset:0;border:2px solid rgba(34,211,238,.85);background:rgba(34,211,238,.10);display:flex;align-items:center;justify-content:center;font-size:30px;font-style:normal;box-shadow:0 0 18px rgba(34,211,238,.35) inset}
+.cube i:nth-child(1){transform:translateZ(35px)}.cube i:nth-child(2){transform:rotateY(180deg) translateZ(35px)}
+.cube i:nth-child(3){transform:rotateY(90deg) translateZ(35px)}.cube i:nth-child(4){transform:rotateY(-90deg) translateZ(35px)}
+.cube i:nth-child(5){transform:rotateX(90deg) translateZ(35px)}.cube i:nth-child(6){transform:rotateX(-90deg) translateZ(35px)}
+@keyframes cr{from{transform:rotateX(-20deg) rotateY(0)}to{transform:rotateX(-20deg) rotateY(360deg)}}
+.stage{perspective:600px}
 .ring{border:2px dashed rgba(34,211,238,.4);border-radius:50%;animation:spin 24s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media(max-width:700px){h1{font-size:28px}.chips{display:none}}
@@ -152,6 +174,7 @@ p{margin:10px 0 0;font-size:17px;color:#cbd5e1;min-height:24px}
 <div class="l" data-d="14" style="right:150px;top:70px;width:120px;height:120px"><div class="ring" style="width:100%;height:100%;animation-direction:reverse"></div></div>
 <div id="txt" class="l" data-d="6"><h1>Smart Reorder</h1><p><span id="ty"></span><i class="cur"></i></p></div>
 <div class="chips">
+<div class="l stage" data-d="60" style="right:520px;top:70px"><div class="cube"><i>&#128230;</i><i>&#128200;</i><i>&#128666;</i><i>&#128722;</i><i>&#128230;</i><i>&#128200;</i></div></div>
 <div class="l" data-d="40" style="right:300px;top:30px"><div class="chip" style="animation-delay:0s"><b data-n="__A__">0</b><span>products tracked</span></div></div>
 <div class="l" data-d="52" style="right:70px;top:60px"><div class="chip" style="animation-delay:-1.6s"><b data-n="__B__">0</b><span>need action now</span></div></div>
 <div class="l" data-d="30" style="right:210px;bottom:24px"><div class="chip" style="animation-delay:-3.2s"><b data-n="__C__">0</b><span>units to order</span></div></div>
